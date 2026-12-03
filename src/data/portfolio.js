@@ -2,7 +2,7 @@
 // Do not hand-edit records here; update the audited source snapshot and rebuild instead.
 import sourceSnapshot from './source-snapshot.json' with { type: 'json' }
 
-export const SOURCE_URL = 'https://docs.google.com/spreadsheets/d/1UHvLucJ9uplIM2PdN2Bn1r8UKnowVOrbyaQx6gSA0OE/edit?gid=2002#gid=2002'
+export const SOURCE_URL = 'https://docs.google.com/spreadsheets/d/1d2mVic7DJCnKqMYugRhUHk1h0EW4FxiSUMz1rM2C-aI/edit?usp=sharing'
 export const SNAPSHOT_DATE = '02 Dec 2026'
 export { sourceSnapshot }
 

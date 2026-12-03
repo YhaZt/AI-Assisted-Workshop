@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { BarChart3, CheckCircle2, Database, Network, Pencil, Target, Users, WalletCards } from 'lucide-vue-next'
 import ModalDialog from '../components/ModalDialog.vue'
-import { api, formatMoney } from '../lib/api.js'
+import { api, formatMoney, notifySheetResult } from '../lib/api.js'
 import { notify } from '../lib/toast.js'
 
 const alignment = ref([])
@@ -43,16 +43,16 @@ function editCommittee(item) {
 async function save() {
   saving.value = true; formError.value = ''
   try {
-    await api(`/admin/objectives/${editing.value.code}`, { method: 'PATCH', body: { ...form } })
-    notify(`${editing.value.code} updated. Existing proposal links were preserved.`)
+    const result = await api(`/admin/objectives/${editing.value.code}`, { method: 'PATCH', body: { ...form } })
+    notifySheetResult(notify, result, `${editing.value.code} updated in Google Sheets.`, `${editing.value.code} updated.`)
     editing.value = null; await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
 }
 async function saveCommittee() {
   saving.value = true; formError.value = ''
   try {
-    await api(`/admin/committees/${editingCommittee.value.code}`, { method: 'PATCH', body: { ...committeeForm } })
-    notify(`${editingCommittee.value.committee} benchmark updated without changing proposal links.`)
+    const result = await api(`/admin/committees/${editingCommittee.value.code}`, { method: 'PATCH', body: { ...committeeForm } })
+    notifySheetResult(notify, result, `${editingCommittee.value.committee} benchmark updated in Google Sheets.`, `${editingCommittee.value.committee} benchmark updated.`)
     editingCommittee.value = null; await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
 }
@@ -68,7 +68,7 @@ async function saveCommittee() {
 
       <section class="panel committee-panel"><header class="panel-heading"><div><span class="eyebrow">ACCOUNTABLE TEAMS · FIVE COMMITTEE REFERENCE ROWS</span><h3>Committee ownership, budgets & risk</h3></div><BarChart3 :size="20" /></header><div class="committee-admin-grid"><article v-for="(item, index) in committees" :key="item.code"><span class="committee-index">0{{ index + 1 }}</span><div><h4>{{ item.name }}</h4><p>{{ item.committee }} · {{ item.planned }} planned programs</p></div><strong>{{ item.current }}<small> linked</small></strong><span>{{ formatMoney(item.benchmark) }}</span><div class="committee-card-finance"><span>Approved <b>{{ formatMoney(item.approved_budget) }}</b></span><span>Disbursed <b>{{ formatMoney(item.disbursed_budget) }}</b></span><span>BUR <b>{{ formatPercent(item.bur) }}</b></span><span>Actual high/delayed <b>{{ item.actual_high_risks }}</b></span><span>Benchmark high risks <b>{{ item.high_risks }}</b></span></div><p class="committee-focus">{{ item.focus }}</p><button class="row-action committee-edit" aria-label="Edit committee benchmark" @click="editCommittee(item)"><Pencil :size="15" /></button></article></div><footer class="committee-total-line"><span>Total allotted committee benchmark</span><strong>{{ formatMoney(committeeBenchmark) }}</strong><span>17 benchmark high risks · {{ workbook.kpis.high_delayed_risks || 0 }} actual high/delayed</span></footer></section>
 
-      <section class="panel workbook-coverage-panel"><header class="panel-heading"><div><span class="eyebrow">SOURCE WORKBOOK · SEVEN OF SEVEN SHEETS</span><h3>Workbook coverage ledger</h3></div><Database :size="20" /></header><div class="data-table-wrap"><table class="data-table workbook-table"><thead><tr><th>Sheet</th><th>Integrated portal area</th><th>Source coverage</th><th>Status</th></tr></thead><tbody><tr v-for="sheet in workbook.sheets" :key="sheet.name"><td data-label="Sheet"><strong class="table-primary">0{{ sheet.index }} · {{ sheet.name }}</strong><span class="table-secondary">{{ sheet.coverage }}</span></td><td data-label="Portal area">{{ sheet.area }}</td><td data-label="Coverage">{{ sheet.records }}</td><td data-label="Status"><span class="yes-no yes">Integrated</span></td></tr></tbody></table></div><details class="workbook-notes"><summary>Read the five source-integrity notes</summary><ul><li v-for="note in workbook.sourceNotes" :key="note">{{ note }}</li></ul></details></section>
+      <section class="panel workbook-coverage-panel"><header class="panel-heading"><div><span class="eyebrow">SOURCE WORKBOOK · EIGHT OF EIGHT SHEETS</span><h3>Workbook coverage ledger</h3></div><Database :size="20" /></header><div class="data-table-wrap"><table class="data-table workbook-table"><thead><tr><th>Sheet</th><th>Integrated portal area</th><th>Source coverage</th><th>Status</th></tr></thead><tbody><tr v-for="sheet in workbook.sheets" :key="sheet.name"><td data-label="Sheet"><strong class="table-primary">0{{ sheet.index }} · {{ sheet.name }}</strong><span class="table-secondary">{{ sheet.coverage }}</span></td><td data-label="Portal area">{{ sheet.area }}</td><td data-label="Coverage">{{ sheet.records }}</td><td data-label="Status"><span class="yes-no yes">Integrated</span></td></tr></tbody></table></div><details class="workbook-notes"><summary>Read the five source-integrity notes</summary><ul><li v-for="note in workbook.sourceNotes" :key="note">{{ note }}</li></ul></details></section>
       <div class="integrity-banner"><CheckCircle2 :size="20" /><p><strong>Financial definition:</strong> operational-plan and committee amounts are budget benchmarks. Approved, obligated, disbursed, BUR, and actual project risk come from milestone records and remain separate.</p></div>
     </template>
 

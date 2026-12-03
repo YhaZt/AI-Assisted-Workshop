@@ -10,5 +10,7 @@ import './atlas.css'
 import './workbook.css'
 import App from './App.vue'
 import router from './router.js'
+import { initGoogleAuth } from './lib/googleAuth.js'
 
+initGoogleAuth()
 createApp(App).use(router).mount('#app')

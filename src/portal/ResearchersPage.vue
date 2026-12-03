@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Award, ChevronLeft, ChevronRight, Download, GraduationCap, Mail, Pencil, Plus, Search, UserRound, Users, X } from 'lucide-vue-next'
+import { Award, ChevronLeft, ChevronRight, Download, GraduationCap, Mail, Pencil, Plus, Search, Trash2, UserRound, Users, X } from 'lucide-vue-next'
 import ModalDialog from '../components/ModalDialog.vue'
-import { api, downloadCsv } from '../lib/api.js'
+import { api, downloadCsv, notifySheetResult } from '../lib/api.js'
 import { notify } from '../lib/toast.js'
 
 const researchers = ref([])
@@ -15,6 +15,8 @@ const perPage = 12
 const formOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
+const deleting = ref(false)
+const confirmDelete = ref(false)
 const formError = ref('')
 const form = reactive({})
 const institutions = computed(() => [...new Set(researchers.value.map(item => item.institution))].sort())
@@ -41,10 +43,19 @@ function openForm(item = null) {
 async function save() {
   saving.value = true; formError.value = ''
   try {
-    await api(editing.value ? `/admin/researchers/${editing.value.id}` : '/admin/researchers', { method: editing.value ? 'PATCH' : 'POST', body: { ...form } })
-    notify(editing.value ? 'Researcher profile updated.' : 'Researcher profile added to the directory.')
+    const result = await api(editing.value ? `/admin/researchers/${editing.value.id}` : '/admin/researchers', { method: editing.value ? 'PATCH' : 'POST', body: { ...form } })
+    notifySheetResult(notify, result, editing.value ? 'Researcher profile updated in Google Sheets.' : 'Researcher profile added to Google Sheets.', editing.value ? 'Researcher profile updated.' : 'Researcher profile added.')
     formOpen.value = false; await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
+}
+async function removeResearcher() {
+  if (!editing.value) return
+  deleting.value = true
+  try {
+    const result = await api(`/admin/researchers/${editing.value.id}`, { method: 'DELETE' })
+    notifySheetResult(notify, result, 'Researcher profile deleted from Google Sheets.', 'Researcher profile deleted.')
+    confirmDelete.value = false; formOpen.value = false; await load()
+  } catch (requestError) { notify(requestError.message, 'error') } finally { deleting.value = false }
 }
 function exportDirectory() {
   downloadCsv('cmi-researcher-directory.csv', filtered.value.map(item => ({ Researcher_ID: item.id, Name: item.name, Institution: item.institution, Degree: item.degree, Specialization: item.specialization, Citations: item.citations, H_Index: item.h_index, Email: item.email, Linked_Account: item.account_email || '' })))
@@ -67,7 +78,20 @@ function exportDirectory() {
 
     <ModalDialog v-if="formOpen" :title="editing ? 'Edit researcher profile' : 'Add researcher profile'" :eyebrow="editing?.id || 'NEW DIRECTORY RECORD'" @close="formOpen = false">
       <form id="researcher-form" class="simple-form" @submit.prevent="save"><div v-if="formError" class="form-error">{{ formError }}</div><label class="field-group full-field"><span>Full name <b>*</b></span><input v-model.trim="form.name" required minlength="3" placeholder="Researcher’s full name" /></label><label class="field-group full-field"><span>Institution <b>*</b></span><input v-model.trim="form.institution" required placeholder="Institution name" /></label><div class="form-grid"><label class="field-group"><span>Highest degree</span><select v-model="form.degree"><option value="">Not recorded</option><option>Ph.D.</option><option>MSc</option><option>MA</option><option>MD</option><option>Bachelor’s degree</option></select></label><label class="field-group"><span>Email address</span><input v-model.trim="form.email" type="email" placeholder="Optional contact email" /></label><label class="field-group full-field"><span>Specialization</span><textarea v-model.trim="form.specialization" rows="3" placeholder="Research areas, technical expertise, or academic focus"></textarea></label><label class="field-group"><span>Recorded citations</span><input v-model.number="form.citations" type="number" min="0" /></label><label class="field-group"><span>H-index</span><input v-model.number="form.h_index" type="number" min="0" /></label></div><p class="form-help"><GraduationCap :size="16" /> Account linking is managed through User management. This form edits the researcher’s directory profile.</p></form>
-      <template #footer><button class="button button-secondary" @click="formOpen = false">Cancel</button><button class="button button-primary" type="submit" form="researcher-form" :disabled="saving || !form.name || !form.institution">{{ saving ? 'Saving…' : 'Save researcher profile' }}</button></template>
+      <template #footer>
+        <button v-if="editing" type="button" class="button button-danger-ghost" @click="confirmDelete = true"><Trash2 :size="16" /> Delete</button>
+        <span class="footer-spacer"></span>
+        <button class="button button-secondary" @click="formOpen = false">Cancel</button>
+        <button class="button button-primary" type="submit" form="researcher-form" :disabled="saving || !form.name || !form.institution">{{ saving ? 'Saving…' : 'Save researcher profile' }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog v-if="confirmDelete" title="Delete researcher profile?" eyebrow="CONFIRM RECORD DELETION" @close="confirmDelete = false">
+      <p class="confirm-copy"><strong>{{ editing?.name }}</strong> ({{ editing?.id }}) will be permanently removed from the directory.</p>
+      <template #footer>
+        <button class="button button-secondary" @click="confirmDelete = false">Cancel</button>
+        <button class="button button-danger" :disabled="deleting" @click="removeResearcher"><Trash2 :size="16" /> {{ deleting ? 'Deleting…' : 'Delete researcher' }}</button>
+      </template>
     </ModalDialog>
   </div>
 </template>

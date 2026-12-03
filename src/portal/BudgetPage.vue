@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { AlertTriangle, BarChart3, Calculator, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Database, Download, Eye, Pencil, Search, ShieldCheck, Target, WalletCards, X } from 'lucide-vue-next'
 import ModalDialog from '../components/ModalDialog.vue'
 import ProposalForm from './ProposalForm.vue'
-import { api, downloadCsv, formatMoney } from '../lib/api.js'
+import { api, downloadCsv, formatMoney, notifySheetResult } from '../lib/api.js'
 import { notify } from '../lib/toast.js'
 
 const records = ref([])
@@ -86,8 +86,8 @@ function edit(item) { editing.value = item; formError.value = '' }
 async function save(payload) {
   saving.value = true; formError.value = ''
   try {
-    await api(`/proposals/${editing.value.id}`, { method: 'PATCH', body: payload })
-    notify(`${editing.value.id} budget and milestone details saved.`)
+    const result = await api(`/proposals/${editing.value.id}`, { method: 'PATCH', body: payload })
+    notifySheetResult(notify, result, `${editing.value.id} budget and milestone details saved to Google Sheets.`, `${editing.value.id} updated.`)
     editing.value = null; await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
 }

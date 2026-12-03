@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Building2, CheckCircle2, FlaskConical, KeyRound, LockKeyhole, Mail, Save, ShieldCheck, UserRound } from 'lucide-vue-next'
-import { api, formatDateTime } from '../lib/api.js'
+import { api, formatDateTime, notifySheetResult } from '../lib/api.js'
 import { session } from '../lib/session.js'
 import { notify } from '../lib/toast.js'
 
@@ -30,7 +30,7 @@ async function saveProfile() {
   try {
     const result = await api('/me/profile', { method: 'PATCH', body: { ...profileForm } })
     profile.value = result.profile
-    notify('Your researcher profile has been updated.')
+    notifySheetResult(notify, result, 'Your researcher profile was saved to Google Sheets.', 'Your researcher profile was updated.')
   } catch (error) { profileError.value = error.message } finally { savingProfile.value = false }
 }
 async function changePassword() {
@@ -38,9 +38,9 @@ async function changePassword() {
   if (password.new_password !== password.confirm) { passwordError.value = 'New passwords do not match.'; return }
   savingPassword.value = true
   try {
-    await api('/auth/change-password', { method: 'POST', body: { current_password: password.current_password, new_password: password.new_password } })
+    const result = await api('/auth/change-password', { method: 'POST', body: { current_password: password.current_password, new_password: password.new_password } })
     password.current_password = ''; password.new_password = ''; password.confirm = ''
-    notify('Password changed. Other active sessions were signed out.')
+    notifySheetResult(notify, result, 'Password updated in Credentials sheet.', 'Password updated.')
   } catch (error) { passwordError.value = error.message } finally { savingPassword.value = false }
 }
 </script>
