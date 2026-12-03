@@ -300,7 +300,7 @@ onMounted(loadPublic)
             </article>
           </div>
           <button v-if="overview?.alignment?.length > 6" class="strategy-more"
-            @click="showAllObjectives = !showAllObjectives">{{ showAllObjectives ? 'Show fewer objectives' : 'View all nine objectives' }}
+            @click="showAllObjectives = !showAllObjectives">{{ showAllObjectives ? 'Show fewer objectives' : 'View allnine objectives' }}
             <ChevronDown :class="{ rotated: showAllObjectives }" :size="16" />
           </button>
         </div>

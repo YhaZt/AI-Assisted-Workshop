@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, ChevronLeft, ChevronR
 import ModalDialog from '../components/ModalDialog.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ProposalForm from './ProposalForm.vue'
-import { api, downloadCsv, formatDate, formatMoney, notifySheetResult } from '../lib/api.js'
+import { api, downloadCsv, formatDate, formatMoney } from '../lib/api.js'
 import { session } from '../lib/session.js'
 import { notify } from '../lib/toast.js'
 
@@ -80,9 +80,7 @@ async function saveProposal(payload) {
   saving.value = true; formError.value = ''
   try {
     const result = await api(formProposal.value ? `/proposals/${formProposal.value.id}` : '/proposals', { method: formProposal.value ? 'PATCH' : 'POST', body: payload })
-    const syncedMsg = formProposal.value ? 'Proposal changes saved to Google Sheets.' : (payload.status === 'Draft' ? 'Draft saved to Google Sheets.' : `Proposal ${result.proposal.id} submitted to Google Sheets.`)
-    const localMsg = formProposal.value ? 'Proposal changes updated.' : (payload.status === 'Draft' ? 'Draft created.' : `Proposal ${result.proposal.id} created.`)
-    notifySheetResult(notify, result, syncedMsg, localMsg)
+    notify(formProposal.value ? 'Proposal changes saved and logged.' : (payload.status === 'Draft' ? 'Draft saved to your research workspace.' : `Proposal ${result.proposal.id} submitted for review.`))
     closeForm()
     await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
@@ -91,8 +89,8 @@ async function saveProposal(payload) {
 async function deleteProposal() {
   deleting.value = true
   try {
-    const result = await api(`/proposals/${selected.value.id}`, { method: 'DELETE' })
-    notifySheetResult(notify, result, 'Proposal deleted from Google Sheets.', 'Proposal deleted.')
+    await api(`/proposals/${selected.value.id}`, { method: 'DELETE' })
+    notify('Proposal deleted. The action was added to the audit log.')
     confirmDelete.value = false; closeDetails(); await load()
   } catch (requestError) { notify(requestError.message, 'error') } finally { deleting.value = false }
 }

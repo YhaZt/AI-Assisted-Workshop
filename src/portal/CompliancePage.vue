@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Download, FileCheck2, Link2, Pencil, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-vue-next'
+import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Download, FileCheck2, Link2, Pencil, Plus, Search, ShieldCheck, X } from 'lucide-vue-next'
 import ModalDialog from '../components/ModalDialog.vue'
-import { api, downloadCsv, formatDate, notifySheetResult } from '../lib/api.js'
+import { api, downloadCsv, formatDate } from '../lib/api.js'
 import { notify } from '../lib/toast.js'
 
 const records = ref([])
@@ -16,8 +16,6 @@ const perPage = 15
 const formOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
-const deleting = ref(false)
-const confirmDelete = ref(false)
 const formError = ref('')
 const form = reactive({})
 const filtered = computed(() => {
@@ -45,18 +43,9 @@ function openForm(item = null) {
 async function save() {
   saving.value = true; formError.value = ''
   try {
-    const result = await api(editing.value ? `/admin/compliance/${editing.value.id}` : '/admin/compliance', { method: editing.value ? 'PATCH' : 'POST', body: { ...form } })
-    notifySheetResult(notify, result, 'Compliance record saved to Google Sheets.', 'Compliance record updated.'); formOpen.value = false; await load()
+    await api(editing.value ? `/admin/compliance/${editing.value.id}` : '/admin/compliance', { method: editing.value ? 'PATCH' : 'POST', body: { ...form } })
+    notify('Compliance record saved and added to the audit trail.'); formOpen.value = false; await load()
   } catch (requestError) { formError.value = requestError.message } finally { saving.value = false }
-}
-async function removeRecord() {
-  if (!editing.value) return
-  deleting.value = true
-  try {
-    const result = await api(`/admin/compliance/${editing.value.id}`, { method: 'DELETE' })
-    notifySheetResult(notify, result, 'Compliance record deleted from Google Sheets.', 'Compliance record deleted.')
-    confirmDelete.value = false; formOpen.value = false; await load()
-  } catch (requestError) { notify(requestError.message, 'error') } finally { deleting.value = false }
 }
 function exportRecords() {
   downloadCsv('cmi-compliance-records.csv', filtered.value.map(item => ({ Project_ID: item.source_project_id || item.proposal_id || '', Linked_Proposal_ID: item.proposal_id || '', Project_Title: item.title || '', SUC_Levelling_KRA_Mapping: item.kra, ISO_21001_Clause_Ref: item.iso, PCHRD_Funded: item.pchrd_funded, LGU_Policy_Adopted: item.lgu_policy_adopted, Updated: item.updated_at })))
@@ -74,13 +63,6 @@ function exportRecords() {
       <div v-else-if="paginated.length" class="data-table-wrap"><table class="data-table"><thead><tr><th>Linked proposal</th><th>KRA</th><th>ISO / certification</th><th>PCHRD funded</th><th>LGU policy adopted</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody><tr v-for="item in paginated" :key="item.id"><td data-label="Linked proposal"><strong class="table-primary">{{ item.title || 'Unlinked source record' }}</strong><span class="table-secondary">{{ item.source_project_id || item.proposal_id || 'No source project ID supplied' }}<template v-if="item.institution"> · {{ item.institution }}</template></span></td><td data-label="KRA"><span class="objective-chip">{{ item.kra || 'Not set' }}</span></td><td data-label="ISO / certification">{{ item.iso || 'Not recorded' }}</td><td data-label="PCHRD funded"><span class="yes-no" :class="item.pchrd_funded.toLowerCase()">{{ item.pchrd_funded }}</span></td><td data-label="LGU policy adopted"><span class="yes-no" :class="item.lgu_policy_adopted.toLowerCase()">{{ item.lgu_policy_adopted }}</span></td><td data-label="Updated"><span class="table-date">{{ formatDate(item.updated_at) }}</span></td><td><button class="row-action" @click="openForm(item)" aria-label="Edit compliance"><Pencil :size="16" /></button></td></tr></tbody></table></div><div v-else class="table-empty"><ClipboardCheck :size="38" /><h3>No compliance records found</h3><p>Add a record or clear the current search.</p></div>
       <footer v-if="pageCount > 1" class="table-pagination"><span>Page {{ page }} of {{ pageCount }}</span><div><button :disabled="page <= 1" aria-label="Previous compliance page" @click="page--"><ChevronLeft :size="17" /></button><button v-for="number in pageCount" :key="number" :class="{ active: number === page }" @click="page = number">{{ number }}</button><button :disabled="page >= pageCount" aria-label="Next compliance page" @click="page++"><ChevronRight :size="17" /></button></div></footer>
     </section>
-    <ModalDialog v-if="formOpen" :title="editing ? 'Edit compliance record' : 'Add compliance record'" :eyebrow="editing ? `RECORD ${editing.id}` : 'NEW COMPLIANCE RECORD'" @close="formOpen = false"><form id="compliance-form" class="simple-form" @submit.prevent="save"><div v-if="formError" class="form-error">{{ formError }}</div><label class="field-group full-field"><span>Linked proposal</span><select v-model="form.proposal_id"><option value="">Unlinked / not yet identified</option><option v-for="item in proposals" :key="item.id" :value="item.id">{{ item.id }} · {{ item.title }}</option></select><small>Leave unlinked when the source does not establish proposal ownership.</small></label><div class="form-grid"><label class="field-group"><span>Key Result Area</span><input v-model.trim="form.kra" placeholder="e.g. KRA 3" /></label><label class="field-group"><span>ISO / certification</span><input v-model.trim="form.iso" placeholder="Not yet recorded" /></label><label class="field-group"><span>PCHRD funded</span><select v-model="form.pchrd_funded"><option>No</option><option>Yes</option></select></label><label class="field-group"><span>LGU policy adopted</span><select v-model="form.lgu_policy_adopted"><option>No</option><option>Yes</option></select></label></div></form><template #footer><button v-if="editing" type="button" class="button button-danger-ghost" @click="confirmDelete = true"><Trash2 :size="16" /> Delete</button><span class="footer-spacer"></span><button class="button button-secondary" @click="formOpen = false">Cancel</button><button class="button button-primary" type="submit" form="compliance-form" :disabled="saving">{{ saving ? 'Saving…' : 'Save compliance record' }}</button></template></ModalDialog>
-    <ModalDialog v-if="confirmDelete" title="Delete compliance record?" eyebrow="CONFIRM RECORD DELETION" @close="confirmDelete = false">
-      <p class="confirm-copy">Compliance record <strong>#{{ editing?.id }}</strong> will be permanently removed.</p>
-      <template #footer>
-        <button class="button button-secondary" @click="confirmDelete = false">Cancel</button>
-        <button class="button button-danger" :disabled="deleting" @click="removeRecord"><Trash2 :size="16" /> {{ deleting ? 'Deleting…' : 'Delete record' }}</button>
-      </template>
-    </ModalDialog>
+    <ModalDialog v-if="formOpen" :title="editing ? 'Edit compliance record' : 'Add compliance record'" :eyebrow="editing ? `RECORD ${editing.id}` : 'NEW COMPLIANCE RECORD'" @close="formOpen = false"><form id="compliance-form" class="simple-form" @submit.prevent="save"><div v-if="formError" class="form-error">{{ formError }}</div><label class="field-group full-field"><span>Linked proposal</span><select v-model="form.proposal_id"><option value="">Unlinked / not yet identified</option><option v-for="item in proposals" :key="item.id" :value="item.id">{{ item.id }} · {{ item.title }}</option></select><small>Leave unlinked when the source does not establish proposal ownership.</small></label><div class="form-grid"><label class="field-group"><span>Key Result Area</span><input v-model.trim="form.kra" placeholder="e.g. KRA 3" /></label><label class="field-group"><span>ISO / certification</span><input v-model.trim="form.iso" placeholder="Not yet recorded" /></label><label class="field-group"><span>PCHRD funded</span><select v-model="form.pchrd_funded"><option>No</option><option>Yes</option></select></label><label class="field-group"><span>LGU policy adopted</span><select v-model="form.lgu_policy_adopted"><option>No</option><option>Yes</option></select></label></div></form><template #footer><button class="button button-secondary" @click="formOpen = false">Cancel</button><button class="button button-primary" type="submit" form="compliance-form" :disabled="saving">{{ saving ? 'Saving…' : 'Save compliance record' }}</button></template></ModalDialog>
   </div>
 </template>

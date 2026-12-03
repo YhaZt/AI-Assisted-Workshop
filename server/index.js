@@ -4,22 +4,11 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import {
-  store, now, logActivity, nextProposalId, nextResearcherId,
-  nextUserIdValue, nextComplianceIdValue, initStore, syncFromSheets, syncCredentialsFromSheets,
-} from './db.js'
-import {
-  sheetUpsertProposal, sheetDeleteProposal,
-  sheetUpsertResearcher, sheetDeleteResearcher,
-  sheetUpsertCompliance, sheetDeleteCompliance,
-  sheetUpdatePlanRow,
-  sheetUpsertCredential, sheetDeleteCredential,
-  getSheetWriteStatus,
-} from './sheets.js'
+import { db, now, logActivity, nextProposalId, nextResearcherId } from './db.js'
 import { workbookFormulas, workbookSheets, workbookSourceNotes, workbookReconciliation, WORKBOOK_TITLE } from '../src/data/workbook.js'
 
 const app = express()
-const port = Number(process.env.PORT || 3000)
+const port = Number(process.env.PORT || 5174)
 const here = path.dirname(fileURLToPath(import.meta.url))
 const SESSION_COOKIE = 'cmi_session'
 const SESSION_DAYS = 7
@@ -28,7 +17,6 @@ const ethicsStatuses = ['Cleared', 'In Review', 'Exempted']
 const roles = ['admin', 'researcher']
 
 app.disable('x-powered-by')
-app.set('trust proxy', true)
 app.use(express.json({ limit: '150kb' }))
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -39,15 +27,8 @@ app.use((req, res, next) => {
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
 const text = (value, max = 5000) => String(value ?? '').trim().slice(0, max)
 const number = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback
-const fail = (res, status, message, fields, code) => res.status(status).json({ error: message, fields, ...(code ? { code } : {}) })
+const fail = (res, status, message, fields) => res.status(status).json({ error: message, fields })
 const hashToken = token => crypto.createHash('sha256').update(token).digest('hex')
-const googleToken = req => {
-  const header = req.headers['x-google-access-token']
-  if (typeof header === 'string' && header.trim()) return header.trim()
-  const auth = req.headers.authorization
-  if (typeof auth === 'string' && auth.startsWith('Bearer ')) return auth.slice(7).trim()
-  return null
-}
 const publicUser = user => user ? ({
   id: user.id, email: user.email, name: user.name, institution: user.institution,
   role: user.role, status: user.status, createdAt: user.created_at,
@@ -58,10 +39,10 @@ function validatePassword(password) {
     && /[a-z]/.test(password) && /[A-Z]/.test(password) && /\d/.test(password)
 }
 
-function sessionCookieOptions(req, includeLifetime = false) {
+function sessionCookieOptions(includeLifetime = false) {
+  // Arena's cross-site preview frame requires CHIPS when third-party cookies are blocked.
+  // Keep the stricter Lax policy for ordinary top-level deployments.
   const embedded = process.env.CMI_EMBEDDED_PREVIEW === 'true'
-    || req?.secure
-    || req?.headers?.['x-forwarded-proto'] === 'https'
   return {
     httpOnly: true,
     sameSite: embedded ? 'none' : 'lax',
@@ -72,23 +53,16 @@ function sessionCookieOptions(req, includeLifetime = false) {
   }
 }
 
-function createSession(req, res, userId) {
+function createSession(res, userId) {
   const token = crypto.randomBytes(32).toString('base64url')
   const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString()
-  store.sessions.push({
-    token_hash: hashToken(token),
-    user_id: userId,
-    expires_at: expires,
-    created_at: now(),
-  })
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .run(hashToken(token), userId, expires, now())
+  // Also remove a legacy unpartitioned preview cookie before issuing its replacement.
   if (process.env.CMI_EMBEDDED_PREVIEW === 'true') {
     res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: true, path: '/' })
   }
-  res.cookie(SESSION_COOKIE, token, sessionCookieOptions(req, true))
-}
-
-function removeSessionsForUser(userId) {
-  store.sessions = store.sessions.filter(s => s.user_id !== userId)
+  res.cookie(SESSION_COOKIE, token, sessionCookieOptions(true))
 }
 
 function currentUser(req) {
@@ -97,20 +71,19 @@ function currentUser(req) {
   if (!token) return null
   let decoded
   try { decoded = decodeURIComponent(token) } catch { return null }
-  const tokenHash = hashToken(decoded)
-  const session = store.sessions.find(s => s.token_hash === tokenHash)
+  const session = db.prepare(`SELECT u.*, s.token_hash, s.expires_at FROM sessions s
+    JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`).get(hashToken(decoded))
   if (!session) return null
-  const user = store.users.find(u => u.id === session.user_id)
-  if (!user || session.expires_at <= now() || user.status !== 'active') {
-    store.sessions = store.sessions.filter(s => s.token_hash !== tokenHash)
+  if (session.expires_at <= now() || session.status !== 'active') {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.token_hash)
     return null
   }
-  return user
+  return session
 }
 
 function requireAuth(req, res, next) {
   const user = currentUser(req)
-  if (!user) return fail(res, 401, 'Please sign in to continue.', undefined, 'PORTAL_UNAUTHORIZED')
+  if (!user) return fail(res, 401, 'Please sign in to continue.')
   req.user = user
   next()
 }
@@ -131,45 +104,7 @@ function authRateLimit(req, res, next) {
   next()
 }
 
-async function runSheetOp(req, op) {
-  const token = googleToken(req)
-  const status = getSheetWriteStatus(token)
-  const sheetsRequired = process.env.CMI_DB_MODE === 'sheets'
-  if (!status.ready) {
-    if (sheetsRequired) {
-      const err = new Error('Google Sheets write access is not configured. Set up the Apps Script bridge or a Google Service Account before saving.')
-      err.status = 428
-      err.code = 'GOOGLE_SHEETS_WRITE_NOT_CONFIGURED'
-      throw err
-    }
-    return {
-      sheetSynced: false,
-      sheetWriteMode: status.mode,
-      sheetReason: 'Google Sheets write access is not connected. Sign in with Google or configure a Service Account on the server.',
-    }
-  }
-  try {
-    await op(token)
-  } catch (error) {
-    if (error?.status === 401) {
-      error.code = 'GOOGLE_TOKEN_EXPIRED'
-      error.message = 'Your Google Sheets authorization expired. Please sign in with Google again to save changes.'
-    } else if (error?.status === 403) {
-      error.code = 'GOOGLE_PERMISSION_DENIED'
-      error.message = 'Google Sheets denied write access. Make sure you signed in with a Google account that has Editor permission on the spreadsheet and approved Sheets access.'
-    }
-    throw error
-  }
-  return { sheetSynced: true, sheetWriteMode: status.mode }
-}
-
-app.get('/api/health', (req, res) => res.json({
-  ok: true,
-  service: 'MinSU CMI API',
-  source: store.sourceMeta,
-  sheetWrite: getSheetWriteStatus(googleToken(req)),
-  time: now(),
-}))
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'MinSU CMI API', time: now() }))
 
 app.post('/api/auth/register', authRateLimit, asyncRoute(async (req, res) => {
   const name = text(req.body.name, 120)
@@ -179,79 +114,45 @@ app.post('/api/auth/register', authRateLimit, asyncRoute(async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, 'Enter a valid email address.', { email: 'Invalid email address.' })
   if (institution.length < 2) return fail(res, 400, 'Select or enter your institution.', { institution: 'Institution is required.' })
   if (!validatePassword(req.body.password)) return fail(res, 400, 'Use at least 8 characters with uppercase, lowercase, and a number.', { password: 'Password does not meet the requirements.' })
-
-  const token = googleToken(req)
-  try { await syncCredentialsFromSheets(token) } catch { /* Ignore offline refresh */ }
-  if (store.users.some(u => u.email.toLowerCase() === email)) return fail(res, 409, 'An account with this email already exists.', { email: 'Email is already registered.' })
+  if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) return fail(res, 409, 'An account with this email already exists.', { email: 'Email is already registered.' })
 
   const timestamp = now()
-  const user = {
-    id: nextUserIdValue(),
-    email,
-    password_hash: bcrypt.hashSync(req.body.password, 10),
-    name,
-    institution,
-    role: 'researcher',
-    status: 'active',
-    created_at: timestamp,
-    updated_at: timestamp,
-  }
-  const researcher = {
-    id: nextResearcherId(),
-    user_id: user.id,
-    name,
-    institution,
-    degree: '',
-    specialization: '',
-    citations: 0,
-    h_index: 0,
-    email,
-    created_at: timestamp,
-    updated_at: timestamp,
-  }
-
-  const syncResult = await runSheetOp(req, async accessToken => {
-    await sheetUpsertCredential(user, accessToken)
-    await sheetUpsertResearcher(researcher, accessToken)
-  })
-
-  store.users.push(user)
-  store.researchers.push(researcher)
-  logActivity(user.id, 'Registered account', 'user', user.id, `${name} joined as a researcher.`)
-  createSession(req, res, user.id)
-  res.status(201).json({ user: publicUser(user), ...syncResult })
+  const result = db.transaction(() => {
+    const user = db.prepare(`INSERT INTO users (email, password_hash, name, institution, role, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'researcher', 'active', ?, ?)`)
+      .run(email, bcrypt.hashSync(req.body.password, 12), name, institution, timestamp, timestamp)
+    const researcherId = nextResearcherId()
+    db.prepare(`INSERT INTO researchers (id, user_id, name, institution, email, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(researcherId, user.lastInsertRowid, name, institution, email, timestamp, timestamp)
+    logActivity(user.lastInsertRowid, 'Registered account', 'user', user.lastInsertRowid, `${name} joined as a researcher.`)
+    return user
+  })()
+  createSession(res, result.lastInsertRowid)
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid)
+  res.status(201).json({ user: publicUser(user) })
 }))
 
 app.post('/api/auth/login', authRateLimit, asyncRoute(async (req, res) => {
   const email = text(req.body.email, 180).toLowerCase()
-  const password = String(req.body.password || '')
-  const token = googleToken(req)
-  let user = store.users.find(u => u.email.toLowerCase() === email)
-  if (!user || !await bcrypt.compare(password, user.password_hash)) {
-    try { await syncCredentialsFromSheets(token) } catch { /* Keep cached users if sheet refresh fails. */ }
-    user = store.users.find(u => u.email.toLowerCase() === email)
-  }
-  if (!user || !await bcrypt.compare(password, user.password_hash)) {
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email)
+  if (!user || !await bcrypt.compare(String(req.body.password || ''), user.password_hash)) {
     return fail(res, 401, 'The email or password is incorrect.')
   }
   if (user.status !== 'active') return fail(res, 403, 'This account has been disabled. Contact the CMI administrator.')
-  removeSessionsForUser(user.id)
-  createSession(req, res, user.id)
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id)
+  createSession(res, user.id)
   logActivity(user.id, 'Signed in', 'session', user.id, 'Account signed in successfully.')
   res.json({ user: publicUser(user) })
 }))
 
-app.get('/api/auth/me', (req, res) => res.json({
-  user: publicUser(currentUser(req)),
-  sheetWrite: getSheetWriteStatus(googleToken(req)),
-}))
+app.get('/api/auth/me', (req, res) => res.json({ user: publicUser(currentUser(req)) }))
 app.post('/api/auth/logout', (req, res) => {
   const user = currentUser(req)
   if (user) {
-    removeSessionsForUser(user.id)
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id)
     logActivity(user.id, 'Signed out', 'session', user.id, 'Account signed out.')
   }
-  res.clearCookie(SESSION_COOKIE, sessionCookieOptions(req))
+  res.clearCookie(SESSION_COOKIE, sessionCookieOptions())
   res.json({ ok: true })
 })
 
@@ -261,85 +162,55 @@ app.post('/api/auth/change-password', requireAuth, asyncRoute(async (req, res) =
   }
   if (!validatePassword(req.body.new_password)) return fail(res, 400, 'Use at least 8 characters with uppercase, lowercase, and a number.')
   if (req.body.current_password === req.body.new_password) return fail(res, 400, 'Choose a new password that differs from the current one.')
-  const updatedUser = {
-    ...req.user,
-    password_hash: bcrypt.hashSync(req.body.new_password, 10),
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertCredential(updatedUser, accessToken))
-  Object.assign(req.user, updatedUser)
-  removeSessionsForUser(req.user.id)
-  createSession(req, res, req.user.id)
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+    .run(bcrypt.hashSync(req.body.new_password, 12), now(), req.user.id)
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id)
+  createSession(res, req.user.id)
   logActivity(req.user.id, 'Changed account password', 'user', req.user.id, 'Password updated; previous sessions were signed out.')
-  res.json({ ok: true, ...syncResult })
+  res.json({ ok: true })
 }))
 
-app.patch('/api/me/profile', requireAuth, asyncRoute(async (req, res) => {
+app.patch('/api/me/profile', requireAuth, (req, res) => {
   if (req.user.role !== 'researcher') return fail(res, 400, 'Administrator accounts do not have researcher directory profiles.')
-  const profile = store.researchers.find(r => r.user_id === req.user.id)
+  const profile = db.prepare('SELECT * FROM researchers WHERE user_id = ?').get(req.user.id)
   if (!profile) return fail(res, 404, 'Researcher profile not found.')
-  const updated = {
-    ...profile,
-    degree: text(req.body.degree ?? profile.degree, 80),
-    specialization: text(req.body.specialization ?? profile.specialization, 300),
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertResearcher(updated, accessToken))
-  Object.assign(profile, updated)
+  db.prepare('UPDATE researchers SET degree = ?, specialization = ?, updated_at = ? WHERE id = ?')
+    .run(text(req.body.degree ?? profile.degree, 80), text(req.body.specialization ?? profile.specialization, 300), now(), profile.id)
   logActivity(req.user.id, 'Updated researcher profile', 'researcher', profile.id, 'Updated degree or specialization.')
-  res.json({ profile: { ...profile }, ...syncResult })
-}))
+  res.json({ profile: db.prepare('SELECT * FROM researchers WHERE id = ?').get(profile.id) })
+})
 
 app.get('/api/public/overview', (req, res) => {
-  const visible = store.proposals.filter(p => p.status !== 'Draft')
-  const totals = {
-    proposals: visible.length,
-    institutions: new Set(visible.map(p => p.institution)).size,
-    ongoing: visible.filter(p => p.status === 'Ongoing').length,
-    completed: visible.filter(p => p.status === 'Completed').length,
-  }
-  const researcherCount = store.researchers.length
-  const featured = visible
-    .filter(p => p.status === 'Completed')
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))
-    .slice(0, 6)
-    .map(({ id, title, abstract, institution, investigator, theme, status, objective, committee }) => ({
-      id, title, abstract, institution, investigator, theme, status, objective, committee,
-    }))
-  const alignment = [...store.objectives]
-    .sort((a, b) => a.code.localeCompare(b.code))
-    .map(o => ({
-      code: o.code,
-      name: o.name,
-      committee: o.committee,
-      focus: o.focus,
-      current: visible.filter(p => p.objective === `${o.code}: ${o.name}`).length,
-    }))
-  res.json({ ...totals, researchers: researcherCount, objectives: alignment.length, featured, alignment })
+  const totals = db.prepare(`SELECT COUNT(*) AS proposals,
+    COUNT(DISTINCT institution) AS institutions,
+    SUM(CASE WHEN status = 'Ongoing' THEN 1 ELSE 0 END) AS ongoing,
+    SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed
+    FROM proposals WHERE status != 'Draft'`).get()
+  const researcherCount = db.prepare('SELECT COUNT(*) AS count FROM researchers').get().count
+  const featured = db.prepare(`SELECT id, title, abstract, institution, investigator, theme, status, objective, committee
+    FROM proposals WHERE status = 'Completed' ORDER BY updated_at DESC, id LIMIT 6`).all()
+  const objectives = db.prepare(`SELECT o.code, o.name, o.committee, o.focus, COUNT(p.id) AS current
+    FROM objectives o LEFT JOIN proposals p ON p.objective = o.code || ': ' || o.name AND p.status != 'Draft'
+    GROUP BY o.code ORDER BY o.code`).all()
+  res.json({ ...totals, researchers: researcherCount, objectives: objectives.length, featured, alignment: objectives })
 })
 
 app.get('/api/public/proposals', (req, res) => {
-  const search = text(req.query.search, 150).toLowerCase()
+  const search = text(req.query.search, 150)
   const objective = text(req.query.objective, 180)
   const institution = text(req.query.institution, 180)
-  const visible = store.proposals.filter(p => p.status !== 'Draft')
-  const filtered = visible
-    .filter(p => {
-      if (search) {
-        const hay = `${p.title} ${p.abstract} ${p.investigator} ${p.id}`.toLowerCase()
-        if (!hay.includes(search)) return false
-      }
-      if (objective && p.objective !== objective) return false
-      if (institution && p.institution !== institution) return false
-      return true
-    })
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.title.localeCompare(b.title))
-    .slice(0, 100)
-    .map(({ id, title, abstract, institution: inst, investigator, theme, status, objective: obj, committee }) => ({
-      id, title, abstract, institution: inst, investigator, theme, status, objective: obj, committee,
-    }))
-  const institutions = [...new Set(visible.map(p => p.institution))].sort((a, b) => a.localeCompare(b))
-  res.json({ proposals: filtered, institutions })
+  const conditions = ["status != 'Draft'"]
+  const params = []
+  if (search) {
+    conditions.push('(title LIKE ? OR abstract LIKE ? OR investigator LIKE ? OR id LIKE ?)')
+    const query = `%${search}%`; params.push(query, query, query, query)
+  }
+  if (objective) { conditions.push('objective = ?'); params.push(objective) }
+  if (institution) { conditions.push('institution = ?'); params.push(institution) }
+  const proposals = db.prepare(`SELECT id, title, abstract, institution, investigator, theme, status, objective, committee
+    FROM proposals WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC, title LIMIT 100`).all(...params)
+  const institutions = db.prepare("SELECT DISTINCT institution FROM proposals WHERE status != 'Draft' ORDER BY institution").all().map(row => row.institution)
+  res.json({ proposals, institutions })
 })
 
 function manilaTimestamp() {
@@ -363,124 +234,64 @@ function withProposalCalculations(proposal) {
 }
 
 const bur = row => Number(row.approved_budget || 0) > 0 ? Number(row.disbursed_budget || 0) / Number(row.approved_budget) : 0
-const isHighRisk = p => {
-  const r = String(p.risk_status || '').toLowerCase()
-  return r.includes('high') || r.includes('delayed')
-}
-
-function summarizeGroup(items) {
-  const approved_budget = items.reduce((s, p) => s + Number(p.approved_budget || 0), 0)
-  const obligated_budget = items.reduce((s, p) => s + Number(p.obligated_budget || 0), 0)
-  const disbursed_budget = items.reduce((s, p) => s + Number(p.disbursed_budget || 0), 0)
-  const actual_high_risks = items.reduce((s, p) => s + (isHighRisk(p) ? 1 : 0), 0)
-  return { current: items.length, approved_budget, obligated_budget, disbursed_budget, actual_high_risks }
-}
+const highRiskCondition = "(LOWER(p.risk_status) LIKE '%high%' OR LOWER(p.risk_status) LIKE '%delayed%')"
 
 function objectiveAnalytics() {
-  return [...store.objectives]
-    .sort((a, b) => a.code.localeCompare(b.code))
-    .map(o => {
-      const matched = store.proposals.filter(p => p.objective === `${o.code}: ${o.name}`)
-      const agg = summarizeGroup(matched)
-      return { ...o, ...agg, bur: bur(agg) }
-    })
+  return db.prepare(`SELECT o.*, COUNT(p.id) AS current,
+    COALESCE(SUM(p.approved_budget), 0) AS approved_budget,
+    COALESCE(SUM(p.obligated_budget), 0) AS obligated_budget,
+    COALESCE(SUM(p.disbursed_budget), 0) AS disbursed_budget,
+    COALESCE(SUM(CASE WHEN ${highRiskCondition} THEN 1 ELSE 0 END), 0) AS actual_high_risks
+    FROM objectives o LEFT JOIN proposals p ON p.objective = o.code || ': ' || o.name
+    GROUP BY o.code ORDER BY o.code`).all().map(row => ({ ...row, bur: bur(row) }))
 }
 
 function committeeAnalytics() {
-  return [...store.committees]
-    .sort((a, b) => a.code.localeCompare(b.code))
-    .map(c => {
-      const matched = store.proposals.filter(p => p.committee === c.committee)
-      const agg = summarizeGroup(matched)
-      return { ...c, ...agg, bur: bur(agg) }
-    })
+  return db.prepare(`SELECT c.*, COUNT(p.id) AS current,
+    COALESCE(SUM(p.approved_budget), 0) AS approved_budget,
+    COALESCE(SUM(p.obligated_budget), 0) AS obligated_budget,
+    COALESCE(SUM(p.disbursed_budget), 0) AS disbursed_budget,
+    COALESCE(SUM(CASE WHEN ${highRiskCondition} THEN 1 ELSE 0 END), 0) AS actual_high_risks
+    FROM committees c LEFT JOIN proposals p ON p.committee = c.committee
+    GROUP BY c.code ORDER BY c.code`).all().map(row => ({ ...row, bur: bur(row) }))
 }
 
 function workbookKpis() {
-  const all = store.proposals
-  const total = all.length
-  const linked_proposals = all.filter(p => p.id !== '' && p.objective !== '').length
-  const approved_budget = all.reduce((s, p) => s + Number(p.approved_budget || 0), 0)
-  const obligated_budget = all.reduce((s, p) => s + Number(p.obligated_budget || 0), 0)
-  const disbursed_budget = all.reduce((s, p) => s + Number(p.disbursed_budget || 0), 0)
-  const high_delayed_risks = all.reduce((s, p) => s + (isHighRisk(p) ? 1 : 0), 0)
-  const ethics_cleared = all.filter(p => p.ethics === 'Cleared').length
-
-  const sortedCompliance = [...store.compliance].sort((a, b) => a.id - b.id)
-  const lgu = sortedCompliance.slice(0, 49).filter(c => ['Yes', 'Adopted'].includes(c.lgu_policy_adopted)).length
-  const lguAll = sortedCompliance.filter(c => ['Yes', 'Adopted'].includes(c.lgu_policy_adopted)).length
-
+  const values = db.prepare(`SELECT COUNT(*) AS total,
+    SUM(CASE WHEN id != '' AND objective != '' THEN 1 ELSE 0 END) AS linked_proposals,
+    COALESCE(SUM(approved_budget), 0) AS approved_budget,
+    COALESCE(SUM(obligated_budget), 0) AS obligated_budget,
+    COALESCE(SUM(disbursed_budget), 0) AS disbursed_budget,
+    COALESCE(SUM(CASE WHEN ${highRiskCondition} THEN 1 ELSE 0 END), 0) AS high_delayed_risks,
+    SUM(CASE WHEN ethics = 'Cleared' THEN 1 ELSE 0 END) AS ethics_cleared FROM proposals p`).get()
+  // Calc!B8 and the dashboard lookup deliberately reproduce the workbook's E2:E50
+  // range (49 data rows). The full-table count is exposed separately, never hidden.
+  const lgu = db.prepare("SELECT COUNT(*) AS count FROM (SELECT lgu_policy_adopted FROM compliance ORDER BY id LIMIT 49) WHERE lgu_policy_adopted IN ('Yes', 'Adopted')").get().count
+  const lguAll = db.prepare("SELECT COUNT(*) AS count FROM compliance WHERE lgu_policy_adopted IN ('Yes', 'Adopted')").get().count
   return {
-    linked_proposals,
-    approved_budget,
-    obligated_budget,
-    disbursed_budget,
-    overall_bur: bur({ approved_budget, disbursed_budget }),
-    high_delayed_risks,
-    ethics_cleared_pct: total ? ethics_cleared / total : 0,
+    linked_proposals: values.linked_proposals || 0,
+    approved_budget: values.approved_budget,
+    obligated_budget: values.obligated_budget,
+    disbursed_budget: values.disbursed_budget,
+    overall_bur: bur(values),
+    high_delayed_risks: values.high_delayed_risks || 0,
+    ethics_cleared_pct: values.total ? (values.ethics_cleared || 0) / values.total : 0,
     lgu_policy_adopted_count: lgu,
     lgu_policy_adopted_all_count: lguAll,
     lgu_kpi_source_range: 'First 49 compliance data rows (E2:E50)',
   }
 }
 
-function liveWorkbookSheets() {
-  const base = workbookSheets.map(sheet => {
-    if (sheet.name === 'tbl_Proposals_Masterlist') {
-      return { ...sheet, records: `${store.proposals.length} proposal records · 11 fields` }
-    }
-    if (sheet.name === 'tbl_Milestones_Budget') {
-      return { ...sheet, records: `${store.proposals.length} project milestone rows · 9 fields` }
-    }
-    if (sheet.name === 'tbl_Researchers_Directory') {
-      return { ...sheet, records: `${store.researchers.length} researcher records · 8 fields` }
-    }
-    if (sheet.name === 'tbl_Compliance_SUC_ISO') {
-      return { ...sheet, records: `${store.compliance.length} compliance records · 5 fields` }
-    }
-    if (sheet.name === 'ref_MHRDC_Operational_Plan') {
-      return { ...sheet, records: `${store.objectives.length + store.committees.length} reference rows · 6 fields` }
-    }
-    if (sheet.name === 'Calc_MHRDC_Analytics') {
-      return { ...sheet, records: `7 KPIs · ${store.committees.length} committees · ${store.objectives.length} objectives` }
-    }
-    return sheet
-  })
-  base.push({
-    index: 8,
-    name: 'Credentials',
-    area: 'Authentication & Users',
-    records: `${store.users.length} portal account records · 5 fields`,
-    coverage: 'Full name, email, password hash, role (admin/researcher), and active/disabled (is_active) status synchronized with login, registration, and user management.',
-  })
-  return base
-}
-
 function workbookMetadata() {
-  return {
-    title: WORKBOOK_TITLE, kpis: workbookKpis(), sheets: liveWorkbookSheets(),
-    formulas: workbookFormulas, sourceNotes: workbookSourceNotes, reconciliation: workbookReconciliation,
-    sourceMeta: store.sourceMeta,
-  }
-}
-
-function enrichProposal(p) {
-  const owner = p.owner_id ? store.users.find(u => u.id === p.owner_id) : null
-  const comp = store.compliance.find(c => c.proposal_id === p.id)
-  return withProposalCalculations({
-    ...p,
-    owner_name: owner?.name ?? null,
-    owner_email: owner?.email ?? null,
-    kra: comp?.kra ?? null,
-    iso: comp?.iso ?? null,
-    pchrd_funded: comp?.pchrd_funded ?? null,
-    lgu_policy_adopted: comp?.lgu_policy_adopted ?? null,
-  })
+  return { title: WORKBOOK_TITLE, kpis: workbookKpis(), sheets: workbookSheets,
+    formulas: workbookFormulas, sourceNotes: workbookSourceNotes, reconciliation: workbookReconciliation }
 }
 
 function proposalById(id) {
-  const p = store.proposals.find(item => item.id === id)
-  return p ? enrichProposal(p) : null
+  return withProposalCalculations(db.prepare(`SELECT p.*, u.name AS owner_name, u.email AS owner_email,
+    c.kra, c.iso, c.pchrd_funded, c.lgu_policy_adopted
+    FROM proposals p LEFT JOIN users u ON u.id = p.owner_id
+    LEFT JOIN compliance c ON c.proposal_id = p.id WHERE p.id = ?`).get(id))
 }
 
 function proposalInput(body) {
@@ -501,7 +312,7 @@ function proposalInput(body) {
 function validateProposal(input) {
   if (input.title.length < 8) return 'Enter a descriptive proposal title of at least 8 characters.'
   if (!input.institution || !input.investigator) return 'Institution and principal investigator are required.'
-  const objective = store.objectives.find(o => `${o.code}: ${o.name}` === input.objective)
+  const objective = db.prepare('SELECT * FROM objectives WHERE code || \': \' || name = ?').get(input.objective)
   if (!objective) return 'Select a valid strategic objective.'
   if (input.approved_budget !== null && input.approved_budget < 0) return 'Approved budget cannot be negative.'
   if (input.obligated_budget !== null && input.obligated_budget < 0) return 'Obligated amount cannot be negative.'
@@ -510,37 +321,32 @@ function validateProposal(input) {
 }
 
 app.get('/api/meta', requireAuth, (req, res) => {
-  const objectives = [...store.objectives].sort((a, b) => a.code.localeCompare(b.code))
-  const institutions = [...new Set(store.researchers.map(r => r.institution).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+  const objectives = db.prepare('SELECT * FROM objectives ORDER BY code').all()
+  const institutions = db.prepare("SELECT DISTINCT institution FROM researchers WHERE institution != '' ORDER BY institution").all().map(row => row.institution)
   const themes = ['Disease management', 'Educational Management', 'Health informatics and digital health', 'Health promotion', 'Health security, emergency, and disaster risk management', 'Health systems strengthening towards UHC', 'Health technology and innovation', 'Health of vulnerable populations', 'Mental health', 'Nutrition and food security']
-  const committees = [...store.committees]
-    .sort((a, b) => a.committee.localeCompare(b.committee))
-    .map(c => ({ committee: c.committee, name: c.name }))
+  const committees = db.prepare('SELECT committee, name FROM committees ORDER BY committee').all()
   res.json({ objectives, institutions, themes, committees, statuses: proposalStatuses, ethicsStatuses })
 })
 
 app.get('/api/proposals', requireAuth, (req, res) => {
-  const search = text(req.query.search, 150).toLowerCase()
-  const filters = ['status', 'objective', 'committee', 'ethics', 'risk_status']
-    .map(key => [key, text(req.query[key], 220)])
-    .filter(([, val]) => Boolean(val))
-
-  const matched = store.proposals
-    .filter(p => {
-      if (req.user.role !== 'admin' && p.owner_id !== req.user.id) return false
-      if (search) {
-        const hay = `${p.title} ${p.id} ${p.investigator} ${p.institution}`.toLowerCase()
-        if (!hay.includes(search)) return false
-      }
-      for (const [col, val] of filters) {
-        if (p[col] !== val) return false
-      }
-      return true
-    })
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))
-    .slice(0, 500)
-    .map(enrichProposal)
-  res.json({ proposals: matched })
+  const conditions = []
+  const params = []
+  if (req.user.role !== 'admin') { conditions.push('p.owner_id = ?'); params.push(req.user.id) }
+  const search = text(req.query.search, 150)
+  if (search) {
+    conditions.push('(p.title LIKE ? OR p.id LIKE ? OR p.investigator LIKE ? OR p.institution LIKE ?)')
+    const query = `%${search}%`; params.push(query, query, query, query)
+  }
+  for (const [query, column] of [['status', 'status'], ['objective', 'objective'], ['committee', 'committee'], ['ethics', 'ethics'], ['risk_status', 'risk_status']]) {
+    const value = text(req.query[query], 220)
+    if (value) { conditions.push(`p.${column} = ?`); params.push(value) }
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  const proposals = db.prepare(`SELECT p.*, u.name AS owner_name, u.email AS owner_email,
+    c.kra, c.iso, c.pchrd_funded, c.lgu_policy_adopted FROM proposals p
+    LEFT JOIN users u ON u.id = p.owner_id LEFT JOIN compliance c ON c.proposal_id = p.id
+    ${where} ORDER BY p.updated_at DESC, p.id LIMIT 500`).all(...params)
+  res.json({ proposals: proposals.map(withProposalCalculations) })
 })
 
 app.get('/api/proposals/:id', requireAuth, (req, res) => {
@@ -550,13 +356,13 @@ app.get('/api/proposals/:id', requireAuth, (req, res) => {
   res.json({ proposal })
 })
 
-app.post('/api/proposals', requireAuth, asyncRoute(async (req, res) => {
+app.post('/api/proposals', requireAuth, (req, res) => {
   const input = proposalInput(req.body)
   const error = validateProposal(input)
   if (error) return fail(res, 400, error)
   const status = req.user.role === 'admin' && proposalStatuses.includes(req.body.status) ? req.body.status : (req.body.status === 'Draft' ? 'Draft' : 'Proposed')
   if (status !== 'Draft' && input.abstract.length < 30) return fail(res, 400, 'Provide an abstract of at least 30 characters before submitting.')
-  const objective = store.objectives.find(o => `${o.code}: ${o.name}` === input.objective)
+  const objective = db.prepare('SELECT * FROM objectives WHERE code || \': \' || name = ?').get(input.objective)
   input.committee = objective.committee
   const id = nextProposalId()
   const timestamp = now()
@@ -564,22 +370,19 @@ app.post('/api/proposals', requireAuth, asyncRoute(async (req, res) => {
   if (req.user.role !== 'admin') Object.assign(input, {
     approved_budget: null, obligated_budget: null, disbursed_budget: null, risk_status: '', review_notes: '',
   })
-  const created = {
-    id,
-    owner_id: ownerId,
-    ...input,
-    status,
-    created_at: timestamp,
-    updated_at: timestamp,
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertProposal(created, accessToken))
-  store.proposals.push(created)
+  db.prepare(`INSERT INTO proposals (id, owner_id, title, abstract, institution, investigator, theme, ethics, status,
+    objective, committee, initiative, approved_budget, obligated_budget, disbursed_budget, start_date, target_date, risk_status, review_notes, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, ownerId, input.title, input.abstract, input.institution, input.investigator, input.theme,
+      input.ethics, status, input.objective, input.committee, input.initiative, input.approved_budget,
+      input.obligated_budget, input.disbursed_budget, input.start_date, input.target_date, input.risk_status,
+      input.review_notes, timestamp, timestamp)
   logActivity(req.user.id, status === 'Draft' ? 'Saved proposal draft' : 'Submitted proposal', 'proposal', id, input.title)
-  res.status(201).json({ proposal: proposalById(id), ...syncResult })
-}))
+  res.status(201).json({ proposal: proposalById(id) })
+})
 
-app.patch('/api/proposals/:id', requireAuth, asyncRoute(async (req, res) => {
-  const current = store.proposals.find(p => p.id === req.params.id)
+app.patch('/api/proposals/:id', requireAuth, (req, res) => {
+  const current = db.prepare('SELECT * FROM proposals WHERE id = ?').get(req.params.id)
   if (!current) return fail(res, 404, 'Proposal not found.')
   if (req.user.role !== 'admin' && current.owner_id !== req.user.id) return fail(res, 403, 'You can only edit your own proposals.')
   if (req.user.role !== 'admin' && !['Draft', 'Proposed'].includes(current.status)) {
@@ -597,109 +400,65 @@ app.patch('/api/proposals/:id', requireAuth, asyncRoute(async (req, res) => {
   if (req.user.role === 'researcher' && req.body.status === 'Proposed') status = 'Proposed'
   if (req.user.role === 'researcher' && req.body.status === 'Draft') status = 'Draft'
   if (status !== 'Draft' && input.abstract.length < 30) return fail(res, 400, 'Provide an abstract of at least 30 characters before submitting.')
-  const objective = store.objectives.find(o => `${o.code}: ${o.name}` === input.objective)
+  const objective = db.prepare('SELECT * FROM objectives WHERE code || \': \' || name = ?').get(input.objective)
   input.committee = objective.committee
-  const updated = {
-    ...current,
-    ...input,
-    status,
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertProposal(updated, accessToken))
-  const prevStatus = current.status
-  Object.assign(current, updated)
-  const action = status !== prevStatus ? `Changed status to ${status}` : (status === 'Draft' ? 'Updated proposal draft' : 'Updated proposal')
+  db.prepare(`UPDATE proposals SET title=?, abstract=?, institution=?, investigator=?, theme=?, ethics=?, status=?,
+    objective=?, committee=?, initiative=?, approved_budget=?, obligated_budget=?, disbursed_budget=?, start_date=?, target_date=?, risk_status=?, review_notes=?, updated_at=? WHERE id=?`)
+    .run(input.title, input.abstract, input.institution, input.investigator, input.theme, input.ethics, status,
+      input.objective, input.committee, input.initiative, input.approved_budget, input.obligated_budget, input.disbursed_budget,
+      input.start_date, input.target_date, input.risk_status, input.review_notes, now(), current.id)
+  const action = status !== current.status ? `Changed status to ${status}` : (status === 'Draft' ? 'Updated proposal draft' : 'Updated proposal')
   logActivity(req.user.id, action, 'proposal', current.id, input.title)
-  res.json({ proposal: proposalById(current.id), ...syncResult })
-}))
+  res.json({ proposal: proposalById(current.id) })
+})
 
-app.delete('/api/proposals/:id', requireAuth, asyncRoute(async (req, res) => {
-  const index = store.proposals.findIndex(p => p.id === req.params.id)
-  if (index === -1) return fail(res, 404, 'Proposal not found.')
-  const proposal = store.proposals[index]
+app.delete('/api/proposals/:id', requireAuth, (req, res) => {
+  const proposal = db.prepare('SELECT * FROM proposals WHERE id = ?').get(req.params.id)
+  if (!proposal) return fail(res, 404, 'Proposal not found.')
   if (req.user.role !== 'admin' && (proposal.owner_id !== req.user.id || proposal.status !== 'Draft')) {
     return fail(res, 403, 'Only your own draft proposals can be deleted.')
   }
-  const syncResult = await runSheetOp(req, accessToken => sheetDeleteProposal(proposal.id, accessToken))
-  store.proposals.splice(index, 1)
-  for (const c of store.compliance) {
-    if (c.proposal_id === proposal.id) c.proposal_id = null
-  }
+  db.prepare('DELETE FROM proposals WHERE id = ?').run(proposal.id)
   logActivity(req.user.id, 'Deleted proposal', 'proposal', proposal.id, proposal.title)
-  res.json({ ok: true, ...syncResult })
-}))
+  res.json({ ok: true })
+})
 
 app.get('/api/me/overview', requireAuth, (req, res) => {
   if (req.user.role === 'admin') return fail(res, 400, 'Use the administrator overview endpoint.')
-  const proposals = store.proposals
-    .filter(p => p.owner_id === req.user.id)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-    .map(withProposalCalculations)
-  const profile = store.researchers.find(r => r.user_id === req.user.id) || null
-  const activity = store.activityLog
-    .filter(a => a.actor_id === req.user.id)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 8)
+  const proposals = db.prepare('SELECT * FROM proposals WHERE owner_id = ? ORDER BY updated_at DESC').all(req.user.id).map(withProposalCalculations)
+  const profile = db.prepare('SELECT * FROM researchers WHERE user_id = ?').get(req.user.id)
+  const activity = db.prepare('SELECT * FROM activity_log WHERE actor_id = ? ORDER BY created_at DESC LIMIT 8').all(req.user.id)
   res.json({ proposals, profile, activity })
 })
 
 app.get('/api/admin/overview', requireAuth, requireAdmin, (req, res) => {
-  const all = store.proposals
-  const totals = {
-    proposals: all.length,
-    institutions: new Set(all.map(p => p.institution)).size,
-    awaiting_review: all.filter(p => p.status === 'Proposed').length,
-    ongoing: all.filter(p => p.status === 'Ongoing').length,
-    completed: all.filter(p => p.status === 'Completed').length,
-    drafts: all.filter(p => p.status === 'Draft').length,
-    approved_budget: all.reduce((s, p) => s + Number(p.approved_budget || 0), 0),
-    obligated_budget: all.reduce((s, p) => s + Number(p.obligated_budget || 0), 0),
-    disbursed_budget: all.reduce((s, p) => s + Number(p.disbursed_budget || 0), 0),
-    high_delayed_risks: all.reduce((s, p) => s + (isHighRisk(p) ? 1 : 0), 0),
-  }
-
-  const countBy = (arr, key) => {
-    const map = new Map()
-    for (const item of arr) map.set(item[key], (map.get(item[key]) || 0) + 1)
-    return [...map.entries()].map(([k, count]) => ({ [key]: k, count }))
-  }
-
-  const statusCounts = countBy(all, 'status')
-  const ethicsCounts = countBy(all, 'ethics')
+  const totals = db.prepare(`SELECT COUNT(*) AS proposals, COUNT(DISTINCT institution) AS institutions,
+    SUM(CASE WHEN status = 'Proposed' THEN 1 ELSE 0 END) AS awaiting_review,
+    SUM(CASE WHEN status = 'Ongoing' THEN 1 ELSE 0 END) AS ongoing,
+    SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed,
+    SUM(CASE WHEN status = 'Draft' THEN 1 ELSE 0 END) AS drafts,
+    COALESCE(SUM(approved_budget), 0) AS approved_budget,
+    COALESCE(SUM(obligated_budget), 0) AS obligated_budget,
+    COALESCE(SUM(disbursed_budget), 0) AS disbursed_budget,
+    COALESCE(SUM(CASE WHEN ${highRiskCondition} THEN 1 ELSE 0 END), 0) AS high_delayed_risks FROM proposals p`).get()
+  const statusCounts = db.prepare('SELECT status, COUNT(*) AS count FROM proposals GROUP BY status').all()
+  const ethicsCounts = db.prepare('SELECT ethics, COUNT(*) AS count FROM proposals GROUP BY ethics').all()
   const alignment = objectiveAnalytics()
-  const institutions = countBy(all, 'institution')
-    .sort((a, b) => b.count - a.count || a.institution.localeCompare(b.institution))
-    .slice(0, 7)
-  const recentProposals = [...all]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))
-    .slice(0, 6)
-    .map(p => {
-      const owner = p.owner_id ? store.users.find(u => u.id === p.owner_id) : null
-      return { ...p, owner_name: owner?.name ?? null }
-    })
-  const activity = [...store.activityLog]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
-    .slice(0, 8)
-    .map(a => {
-      const actor = a.actor_id ? store.users.find(u => u.id === a.actor_id) : null
-      return { ...a, actor_name: actor?.name ?? null }
-    })
-  const userCounts = {
-    total: store.users.length,
-    researchers: store.users.filter(u => u.role === 'researcher').length,
-    active: store.users.filter(u => u.status === 'active').length,
-  }
-  const researcherCount = store.researchers.length
-  const compliance = {
-    total: store.compliance.length,
-    pchrd: store.compliance.filter(c => c.pchrd_funded === 'Yes').length,
-    lgu: store.compliance.filter(c => c.lgu_policy_adopted === 'Yes').length,
-  }
-  res.json({
-    totals, statusCounts, ethicsCounts, alignment, institutions, recentProposals, activity,
+  const institutions = db.prepare(`SELECT institution, COUNT(*) AS count FROM proposals
+    GROUP BY institution ORDER BY count DESC, institution LIMIT 7`).all()
+  const recentProposals = db.prepare(`SELECT p.*, u.name AS owner_name FROM proposals p LEFT JOIN users u ON u.id = p.owner_id
+    ORDER BY p.updated_at DESC, p.id LIMIT 6`).all()
+  const activity = db.prepare(`SELECT a.*, u.name AS actor_name FROM activity_log a LEFT JOIN users u ON u.id = a.actor_id
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 8`).all()
+  const userCounts = db.prepare(`SELECT COUNT(*) AS total, SUM(CASE WHEN role = 'researcher' THEN 1 ELSE 0 END) AS researchers,
+    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active FROM users`).get()
+  const researcherCount = db.prepare('SELECT COUNT(*) AS count FROM researchers').get().count
+  const compliance = db.prepare(`SELECT COUNT(*) AS total,
+    SUM(CASE WHEN pchrd_funded = 'Yes' THEN 1 ELSE 0 END) AS pchrd,
+    SUM(CASE WHEN lgu_policy_adopted = 'Yes' THEN 1 ELSE 0 END) AS lgu FROM compliance`).get()
+  res.json({ totals, statusCounts, ethicsCounts, alignment, institutions, recentProposals, activity,
     users: userCounts, researchers: researcherCount, compliance,
-    workbook: { ...workbookMetadata(), committees: committeeAnalytics() },
-  })
+    workbook: { ...workbookMetadata(), committees: committeeAnalytics() } })
 })
 
 app.get('/api/admin/plan', requireAuth, requireAdmin, (req, res) => {
@@ -710,225 +469,108 @@ app.get('/api/admin/plan', requireAuth, requireAdmin, (req, res) => {
 })
 
 app.get('/api/admin/researchers', requireAuth, requireAdmin, (req, res) => {
-  const researchers = [...store.researchers]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(r => {
-      const u = r.user_id ? store.users.find(user => user.id === r.user_id) : null
-      return {
-        ...r,
-        account_email: u?.email ?? null,
-        account_status: u?.status ?? null,
-        proposal_count: store.proposals.filter(p => p.investigator === r.name).length,
-      }
-    })
+  const researchers = db.prepare(`SELECT r.*, u.email AS account_email, u.status AS account_status,
+    (SELECT COUNT(*) FROM proposals p WHERE p.investigator = r.name) AS proposal_count
+    FROM researchers r LEFT JOIN users u ON u.id = r.user_id ORDER BY r.name`).all()
   res.json({ researchers })
 })
 
-app.post('/api/admin/researchers', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+app.post('/api/admin/researchers', requireAuth, requireAdmin, (req, res) => {
   const name = text(req.body.name, 140)
   const institution = text(req.body.institution, 180)
   if (name.length < 3 || !institution) return fail(res, 400, 'Researcher name and institution are required.')
   const id = nextResearcherId()
   const timestamp = now()
-  const researcher = {
-    id,
-    user_id: null,
-    name,
-    institution,
-    degree: text(req.body.degree, 80),
-    specialization: text(req.body.specialization, 300),
-    citations: number(req.body.citations),
-    h_index: number(req.body.h_index),
-    email: text(req.body.email, 180),
-    created_at: timestamp,
-    updated_at: timestamp,
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertResearcher(researcher, accessToken))
-  store.researchers.push(researcher)
+  db.prepare(`INSERT INTO researchers (id, name, institution, degree, specialization, citations, h_index, email, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, name, institution, text(req.body.degree, 80),
+    text(req.body.specialization, 300), number(req.body.citations), number(req.body.h_index), text(req.body.email, 180), timestamp, timestamp)
   logActivity(req.user.id, 'Added researcher', 'researcher', id, name)
-  res.status(201).json({ researcher: { ...researcher }, ...syncResult })
-}))
+  res.status(201).json({ researcher: db.prepare('SELECT * FROM researchers WHERE id = ?').get(id) })
+})
 
-app.patch('/api/admin/researchers/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const current = store.researchers.find(r => r.id === req.params.id)
+app.patch('/api/admin/researchers/:id', requireAuth, requireAdmin, (req, res) => {
+  const current = db.prepare('SELECT * FROM researchers WHERE id = ?').get(req.params.id)
   if (!current) return fail(res, 404, 'Researcher record not found.')
   const name = text(req.body.name ?? current.name, 140)
   const institution = text(req.body.institution ?? current.institution, 180)
   if (name.length < 3 || !institution) return fail(res, 400, 'Researcher name and institution are required.')
-  const updated = {
-    ...current,
-    name,
-    institution,
-    degree: text(req.body.degree ?? current.degree, 80),
-    specialization: text(req.body.specialization ?? current.specialization, 300),
-    citations: number(req.body.citations ?? current.citations),
-    h_index: number(req.body.h_index ?? current.h_index),
-    email: text(req.body.email ?? current.email, 180),
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertResearcher(updated, accessToken))
-  Object.assign(current, updated)
+  db.prepare(`UPDATE researchers SET name=?, institution=?, degree=?, specialization=?, citations=?, h_index=?, email=?, updated_at=? WHERE id=?`)
+    .run(name, institution, text(req.body.degree ?? current.degree, 80), text(req.body.specialization ?? current.specialization, 300),
+      number(req.body.citations ?? current.citations), number(req.body.h_index ?? current.h_index),
+      text(req.body.email ?? current.email, 180), now(), current.id)
   logActivity(req.user.id, 'Updated researcher', 'researcher', current.id, name)
-  res.json({ researcher: { ...current }, ...syncResult })
-}))
-
-app.delete('/api/admin/researchers/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const index = store.researchers.findIndex(r => r.id === req.params.id)
-  if (index === -1) return fail(res, 404, 'Researcher record not found.')
-  const current = store.researchers[index]
-  const syncResult = await runSheetOp(req, accessToken => sheetDeleteResearcher(current.id, accessToken))
-  store.researchers.splice(index, 1)
-  logActivity(req.user.id, 'Deleted researcher', 'researcher', current.id, current.name)
-  res.json({ ok: true, ...syncResult })
-}))
+  res.json({ researcher: db.prepare('SELECT * FROM researchers WHERE id = ?').get(current.id) })
+})
 
 app.get('/api/admin/compliance', requireAuth, requireAdmin, (req, res) => {
-  const records = [...store.compliance]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id - b.id)
-    .map(c => {
-      const p = c.proposal_id ? store.proposals.find(item => item.id === c.proposal_id) : null
-      return {
-        ...c,
-        title: p?.title ?? null,
-        investigator: p?.investigator ?? null,
-        institution: p?.institution ?? null,
-      }
-    })
-  const proposals = [...store.proposals]
-    .sort((a, b) => a.title.localeCompare(b.title))
-    .map(({ id, title }) => ({ id, title }))
+  const records = db.prepare(`SELECT c.*, p.title, p.investigator, p.institution FROM compliance c
+    LEFT JOIN proposals p ON p.id = c.proposal_id ORDER BY c.updated_at DESC, c.id`).all()
+  const proposals = db.prepare('SELECT id, title FROM proposals ORDER BY title').all()
   res.json({ records, proposals, workbook: { kpis: workbookKpis() } })
 })
 
-app.post('/api/admin/compliance', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+app.post('/api/admin/compliance', requireAuth, requireAdmin, (req, res) => {
   const proposalId = text(req.body.proposal_id, 60) || null
-  if (proposalId && !store.proposals.some(p => p.id === proposalId)) return fail(res, 400, 'Select a valid proposal.')
-  if (proposalId && store.compliance.some(c => c.proposal_id === proposalId)) return fail(res, 409, 'This proposal already has a compliance record.')
-  const record = {
-    id: nextComplianceIdValue(),
-    sheet_row: null,
-    proposal_id: proposalId,
-    source_project_id: proposalId || '',
-    kra: text(req.body.kra, 100),
-    iso: text(req.body.iso, 180),
-    pchrd_funded: req.body.pchrd_funded === 'Yes' ? 'Yes' : 'No',
-    lgu_policy_adopted: req.body.lgu_policy_adopted === 'Yes' ? 'Yes' : 'No',
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, async accessToken => {
-    record.sheet_row = await sheetUpsertCompliance(record, accessToken)
-  })
-  store.compliance.push(record)
-  logActivity(req.user.id, 'Added compliance record', 'compliance', record.id, proposalId || 'Unlinked record')
-  res.status(201).json({ record: { ...record }, ...syncResult })
-}))
+  if (proposalId && !db.prepare('SELECT id FROM proposals WHERE id = ?').get(proposalId)) return fail(res, 400, 'Select a valid proposal.')
+  if (proposalId && db.prepare('SELECT id FROM compliance WHERE proposal_id = ?').get(proposalId)) return fail(res, 409, 'This proposal already has a compliance record.')
+  const result = db.prepare(`INSERT INTO compliance (proposal_id, source_project_id, kra, iso, pchrd_funded, lgu_policy_adopted, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(proposalId, proposalId || '', text(req.body.kra, 100), text(req.body.iso, 180),
+    req.body.pchrd_funded === 'Yes' ? 'Yes' : 'No', req.body.lgu_policy_adopted === 'Yes' ? 'Yes' : 'No', now())
+  logActivity(req.user.id, 'Added compliance record', 'compliance', result.lastInsertRowid, proposalId || 'Unlinked record')
+  res.status(201).json({ record: db.prepare('SELECT * FROM compliance WHERE id = ?').get(result.lastInsertRowid) })
+})
 
-app.patch('/api/admin/compliance/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const current = store.compliance.find(c => c.id === Number(req.params.id))
+app.patch('/api/admin/compliance/:id', requireAuth, requireAdmin, (req, res) => {
+  const current = db.prepare('SELECT * FROM compliance WHERE id = ?').get(req.params.id)
   if (!current) return fail(res, 404, 'Compliance record not found.')
   const proposalId = text(req.body.proposal_id ?? current.proposal_id, 60) || null
-  if (proposalId && !store.proposals.some(p => p.id === proposalId)) return fail(res, 400, 'Select a valid proposal.')
-  const duplicate = proposalId && store.compliance.some(c => c.proposal_id === proposalId && c.id !== current.id)
+  if (proposalId && !db.prepare('SELECT id FROM proposals WHERE id = ?').get(proposalId)) return fail(res, 400, 'Select a valid proposal.')
+  const duplicate = proposalId ? db.prepare('SELECT id FROM compliance WHERE proposal_id = ? AND id != ?').get(proposalId, current.id) : null
   if (duplicate) return fail(res, 409, 'This proposal already has a compliance record.')
-  const updated = {
-    ...current,
-    proposal_id: proposalId,
-    source_project_id: proposalId || current.source_project_id || '',
-    kra: text(req.body.kra ?? current.kra, 100),
-    iso: text(req.body.iso ?? current.iso, 180),
-    pchrd_funded: (req.body.pchrd_funded ?? current.pchrd_funded) === 'Yes' ? 'Yes' : 'No',
-    lgu_policy_adopted: (req.body.lgu_policy_adopted ?? current.lgu_policy_adopted) === 'Yes' ? 'Yes' : 'No',
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, async accessToken => {
-    updated.sheet_row = await sheetUpsertCompliance(updated, accessToken)
-  })
-  Object.assign(current, updated)
+  db.prepare(`UPDATE compliance SET proposal_id=?, kra=?, iso=?, pchrd_funded=?, lgu_policy_adopted=?, updated_at=? WHERE id=?`)
+    .run(proposalId, text(req.body.kra ?? current.kra, 100), text(req.body.iso ?? current.iso, 180),
+      (req.body.pchrd_funded ?? current.pchrd_funded) === 'Yes' ? 'Yes' : 'No',
+      (req.body.lgu_policy_adopted ?? current.lgu_policy_adopted) === 'Yes' ? 'Yes' : 'No', now(), current.id)
   logActivity(req.user.id, 'Updated compliance record', 'compliance', current.id, proposalId || 'Unlinked record')
-  res.json({ record: { ...current }, ...syncResult })
-}))
+  res.json({ record: db.prepare('SELECT * FROM compliance WHERE id = ?').get(current.id) })
+})
 
-app.delete('/api/admin/compliance/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const index = store.compliance.findIndex(c => c.id === Number(req.params.id))
-  if (index === -1) return fail(res, 404, 'Compliance record not found.')
-  const current = store.compliance[index]
-  const syncResult = await runSheetOp(req, accessToken => sheetDeleteCompliance(current, accessToken))
-  store.compliance.splice(index, 1)
-  logActivity(req.user.id, 'Deleted compliance record', 'compliance', current.id, current.proposal_id || current.kra || 'Compliance record')
-  res.json({ ok: true, ...syncResult })
-}))
-
-app.patch('/api/admin/objectives/:code', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const current = store.objectives.find(o => o.code === req.params.code)
+app.patch('/api/admin/objectives/:code', requireAuth, requireAdmin, (req, res) => {
+  const current = db.prepare('SELECT * FROM objectives WHERE code = ?').get(req.params.code)
   if (!current) return fail(res, 404, 'Strategic objective not found.')
   const name = text(req.body.name ?? current.name, 180)
   const committee = text(req.body.committee ?? current.committee, 100)
   if (!name || !committee) return fail(res, 400, 'Objective name and committee are required.')
   const timestamp = now()
-  const oldLabel = `${current.code}: ${current.name}`
-  const newLabel = `${current.code}: ${name}`
-  const updated = {
-    ...current,
-    name,
-    committee,
-    planned: Math.max(0, number(req.body.planned ?? current.planned)),
-    benchmark: Math.max(0, number(req.body.benchmark ?? current.benchmark)),
-    focus: text(req.body.focus ?? current.focus, 500),
-    updated_at: timestamp,
-  }
-  const affectedProposals = store.proposals
-    .filter(p => p.objective === oldLabel)
-    .map(p => ({ ...p, objective: newLabel, committee, updated_at: timestamp }))
-
-  const syncResult = await runSheetOp(req, async accessToken => {
-    await sheetUpdatePlanRow(updated.code, newLabel, updated.committee, updated.planned, updated.benchmark, updated.focus, accessToken)
-    for (const p of affectedProposals) {
-      await sheetUpsertProposal(p, accessToken)
-    }
-  })
-
-  Object.assign(current, updated)
-  for (const p of store.proposals) {
-    if (p.objective === oldLabel) {
-      p.objective = newLabel
-      p.committee = committee
-      p.updated_at = timestamp
-    }
-  }
+  db.transaction(() => {
+    db.prepare('UPDATE objectives SET name=?, committee=?, planned=?, benchmark=?, focus=?, updated_at=? WHERE code=?')
+      .run(name, committee, Math.max(0, number(req.body.planned ?? current.planned)),
+        Math.max(0, number(req.body.benchmark ?? current.benchmark)), text(req.body.focus ?? current.focus, 500), timestamp, current.code)
+    db.prepare('UPDATE proposals SET objective = ?, committee = ?, updated_at = ? WHERE objective = ?')
+      .run(`${current.code}: ${name}`, committee, timestamp, `${current.code}: ${current.name}`)
+  })()
   logActivity(req.user.id, 'Updated strategic objective', 'objective', current.code, name)
-  res.json({ objective: { ...current }, ...syncResult })
-}))
+  res.json({ objective: db.prepare('SELECT * FROM objectives WHERE code = ?').get(current.code) })
+})
 
-app.patch('/api/admin/committees/:code', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const current = store.committees.find(c => c.code === req.params.code)
+app.patch('/api/admin/committees/:code', requireAuth, requireAdmin, (req, res) => {
+  const current = db.prepare('SELECT * FROM committees WHERE code = ?').get(req.params.code)
   if (!current) return fail(res, 404, 'Committee benchmark not found.')
   const name = text(req.body.name ?? current.name, 180)
   if (!name) return fail(res, 400, 'Committee name is required.')
-  const updated = {
-    ...current,
-    name,
-    planned: Math.max(0, number(req.body.planned ?? current.planned)),
-    benchmark: Math.max(0, number(req.body.benchmark ?? current.benchmark)),
-    high_risks: Math.max(0, number(req.body.high_risks ?? current.high_risks)),
-    focus: text(req.body.focus ?? current.focus, 500),
-    updated_at: now(),
-  }
-  const syncResult = await runSheetOp(req, accessToken =>
-    sheetUpdatePlanRow(updated.code, `Committee Benchmark: ${updated.committee}`, updated.committee, updated.planned, updated.benchmark, updated.focus, accessToken)
-  )
-  Object.assign(current, updated)
+  db.prepare(`UPDATE committees SET name=?, planned=?, benchmark=?, high_risks=?, focus=?, updated_at=? WHERE code=?`)
+    .run(name, Math.max(0, number(req.body.planned ?? current.planned)),
+      Math.max(0, number(req.body.benchmark ?? current.benchmark)),
+      Math.max(0, number(req.body.high_risks ?? current.high_risks)),
+      text(req.body.focus ?? current.focus, 500), now(), current.code)
   logActivity(req.user.id, 'Updated committee benchmark', 'committee', current.code, name)
-  res.json({ committee: committeeAnalytics().find(item => item.code === current.code), ...syncResult })
-}))
+  res.json({ committee: committeeAnalytics().find(item => item.code === current.code) })
+})
 
 app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
-  const users = [...store.users]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.name.localeCompare(b.name))
-    .map(u => ({
-      id: u.id, email: u.email, name: u.name, institution: u.institution,
-      role: u.role, status: u.status, created_at: u.created_at, updated_at: u.updated_at,
-      proposal_count: store.proposals.filter(p => p.owner_id === u.id).length,
-    }))
+  const users = db.prepare(`SELECT u.id, u.email, u.name, u.institution, u.role, u.status, u.created_at, u.updated_at,
+    (SELECT COUNT(*) FROM proposals p WHERE p.owner_id = u.id) AS proposal_count
+    FROM users u ORDER BY u.created_at DESC, u.name`).all()
   res.json({ users })
 })
 
@@ -939,125 +581,62 @@ app.post('/api/admin/users', requireAuth, requireAdmin, asyncRoute(async (req, r
   const role = roles.includes(req.body.role) ? req.body.role : 'researcher'
   if (name.length < 3 || !institution || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, 'Enter a valid name, email, and institution.')
   if (!validatePassword(req.body.password)) return fail(res, 400, 'Use at least 8 characters with uppercase, lowercase, and a number.')
-  if (store.users.some(u => u.email.toLowerCase() === email)) return fail(res, 409, 'An account with this email already exists.')
+  if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) return fail(res, 409, 'An account with this email already exists.')
   const timestamp = now()
-  const user = {
-    id: nextUserIdValue(),
-    email,
-    password_hash: bcrypt.hashSync(req.body.password, 10),
-    name,
-    institution,
-    role,
-    status: 'active',
-    created_at: timestamp,
-    updated_at: timestamp,
-  }
-  const researcher = role === 'researcher' ? {
-    id: nextResearcherId(),
-    user_id: user.id,
-    name,
-    institution,
-    degree: '',
-    specialization: '',
-    citations: 0,
-    h_index: 0,
-    email,
-    created_at: timestamp,
-    updated_at: timestamp,
-  } : null
-
-  const syncResult = await runSheetOp(req, async accessToken => {
-    await sheetUpsertCredential(user, accessToken)
-    if (researcher) await sheetUpsertResearcher(researcher, accessToken)
-  })
-
-  store.users.push(user)
-  if (researcher) store.researchers.push(researcher)
-  logActivity(req.user.id, 'Created user account', 'user', user.id, `${name} · ${role}`)
-  res.status(201).json({ user: publicUser(user), ...syncResult })
+  const result = db.transaction(() => {
+    const user = db.prepare(`INSERT INTO users (email, password_hash, name, institution, role, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`).run(email, bcrypt.hashSync(req.body.password, 12), name, institution, role, timestamp, timestamp)
+    if (role === 'researcher') db.prepare(`INSERT INTO researchers (id, user_id, name, institution, email, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(nextResearcherId(), user.lastInsertRowid, name, institution, email, timestamp, timestamp)
+    logActivity(req.user.id, 'Created user account', 'user', user.lastInsertRowid, `${name} · ${role}`)
+    return user
+  })()
+  res.status(201).json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid)) })
 }))
 
 app.patch('/api/admin/users/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const current = store.users.find(u => u.id === Number(req.params.id))
+  const current = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id)
   if (!current) return fail(res, 404, 'User account not found.')
   const role = roles.includes(req.body.role) ? req.body.role : current.role
   const status = ['active', 'disabled'].includes(req.body.status) ? req.body.status : current.status
   if (current.id === req.user.id && (role !== 'admin' || status !== 'active')) return fail(res, 400, 'You cannot demote or disable your own administrator account.')
   if (current.role === 'admin' && (role !== 'admin' || status !== 'active')) {
-    const activeAdmins = store.users.filter(u => u.role === 'admin' && u.status === 'active').length
+    const activeAdmins = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND status = 'active'").get().count
     if (activeAdmins <= 1) return fail(res, 400, 'The system must retain at least one active administrator.')
   }
   const name = text(req.body.name ?? current.name, 120)
   const institution = text(req.body.institution ?? current.institution, 180)
   if (name.length < 3 || !institution) return fail(res, 400, 'Name and institution are required.')
   if (req.body.password && !validatePassword(req.body.password)) return fail(res, 400, 'The new password does not meet the requirements.')
-  const passwordHash = req.body.password ? bcrypt.hashSync(req.body.password, 10) : current.password_hash
-  const timestamp = now()
-  const updatedUser = {
-    ...current,
-    name, institution, role, status, password_hash: passwordHash, updated_at: timestamp,
-  }
-
-  const syncResult = await runSheetOp(req, accessToken => sheetUpsertCredential(updatedUser, accessToken))
-
-  Object.assign(current, updatedUser)
-  const linkedProfile = store.researchers.find(r => r.user_id === current.id)
-  if (role === 'researcher') {
-    const profile = linkedProfile || store.researchers.find(r => r.email === current.email && r.user_id === null)
-    if (profile) {
-      Object.assign(profile, {
-        user_id: current.id, name, institution, email: current.email, updated_at: timestamp,
-      })
-    } else {
-      store.researchers.push({
-        id: nextResearcherId(), user_id: current.id, name, institution,
-        degree: '', specialization: '', citations: 0, h_index: 0,
-        email: current.email, created_at: timestamp, updated_at: timestamp,
-      })
+  const passwordHash = req.body.password ? bcrypt.hashSync(req.body.password, 12) : current.password_hash
+  db.transaction(() => {
+    db.prepare('UPDATE users SET name=?, institution=?, role=?, status=?, password_hash=?, updated_at=? WHERE id=?')
+      .run(name, institution, role, status, passwordHash, now(), current.id)
+    const linkedProfile = db.prepare('SELECT * FROM researchers WHERE user_id = ?').get(current.id)
+    if (role === 'researcher') {
+      const profile = linkedProfile || db.prepare('SELECT * FROM researchers WHERE email = ? AND user_id IS NULL').get(current.email)
+      if (profile) {
+        db.prepare('UPDATE researchers SET user_id = ?, name = ?, institution = ?, email = ?, updated_at = ? WHERE id = ?')
+          .run(current.id, name, institution, current.email, now(), profile.id)
+      } else {
+        db.prepare(`INSERT INTO researchers (id, user_id, name, institution, email, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(nextResearcherId(), current.id, name, institution, current.email, now(), now())
+      }
+    } else if (linkedProfile) {
+      db.prepare('UPDATE researchers SET user_id = NULL, name = ?, institution = ?, updated_at = ? WHERE id = ?')
+        .run(name, institution, now(), linkedProfile.id)
     }
-  } else if (linkedProfile) {
-    Object.assign(linkedProfile, { user_id: null, name, institution, updated_at: timestamp })
-  }
-  if (status === 'disabled' || req.body.password) removeSessionsForUser(current.id)
+  })()
+  if (status === 'disabled' || req.body.password) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(current.id)
   logActivity(req.user.id, 'Updated user account', 'user', current.id, `${name} · ${role} · ${status}`)
-  res.json({ user: publicUser(current), ...syncResult })
-}))
-
-app.delete('/api/admin/users/:id', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const index = store.users.findIndex(u => u.id === Number(req.params.id))
-  if (index === -1) return fail(res, 404, 'User account not found.')
-  const current = store.users[index]
-  if (current.id === req.user.id) return fail(res, 400, 'You cannot delete your own administrator account.')
-  if (current.role === 'admin' && current.status === 'active') {
-    const activeAdmins = store.users.filter(u => u.role === 'admin' && u.status === 'active').length
-    if (activeAdmins <= 1) return fail(res, 400, 'The system must retain at least one active administrator.')
-  }
-  const syncResult = await runSheetOp(req, accessToken => sheetDeleteCredential(current.email, accessToken))
-  store.users.splice(index, 1)
-  removeSessionsForUser(current.id)
-  for (const r of store.researchers) {
-    if (r.user_id === current.id) r.user_id = null
-  }
-  logActivity(req.user.id, 'Deleted user account', 'user', current.id, current.email)
-  res.json({ ok: true, ...syncResult })
+  res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(current.id)) })
 }))
 
 app.get('/api/admin/activity', requireAuth, requireAdmin, (req, res) => {
-  const activity = [...store.activityLog]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
-    .slice(0, 250)
-    .map(a => {
-      const actor = a.actor_id ? store.users.find(u => u.id === a.actor_id) : null
-      return { ...a, actor_name: actor?.name ?? null, actor_email: actor?.email ?? null }
-    })
+  const activity = db.prepare(`SELECT a.*, u.name AS actor_name, u.email AS actor_email FROM activity_log a
+    LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.created_at DESC, a.id DESC LIMIT 250`).all()
   res.json({ activity })
 })
-
-app.post('/api/admin/sync-sheets', requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  const meta = await syncFromSheets({ preserveSessions: true, accessToken: googleToken(req) })
-  logActivity(req.user.id, 'Synced Google Sheets database', 'system', meta.sheetId, `Reloaded ${store.proposals.length} proposals, ${store.researchers.length} researchers, ${store.compliance.length} compliance rows, and ${store.users.length} accounts from all 8 sheets.`)
-  res.json({ ok: true, source: meta, counts: { proposals: store.proposals.length, researchers: store.researchers.length, compliance: store.compliance.length, users: store.users.length } })
-}))
 
 app.use('/api', (req, res) => fail(res, 404, 'API endpoint not found.'))
 
@@ -1074,11 +653,8 @@ app.use((error, req, res, next) => {
   console.error(error)
   if (res.headersSent) return next(error)
   if (error.type === 'entity.parse.failed') return fail(res, 400, 'The request body contains invalid JSON.')
-  if (error.status && error.status >= 400 && error.status < 500) {
-    return fail(res, error.status, error.message, undefined, error.code)
-  }
-  fail(res, 500, error.message || 'The server could not complete the request. Please try again.')
+  if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') return fail(res, 409, 'That record already exists.')
+  fail(res, 500, 'The server could not complete the request. Please try again.')
 })
 
-await initStore()
 app.listen(port, '0.0.0.0', () => console.log(`MinSU CMI API listening on http://0.0.0.0:${port}`))

@@ -3,11 +3,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Eye, EyeOff, FlaskConical, LockKeyhole, Mail, ShieldCheck, UserRound } from 'lucide-vue-next'
 import BrandMark from '../components/BrandMark.vue'
-import GoogleSignInButton from '../components/GoogleSignInButton.vue'
 import { api } from '../lib/api.js'
-import { googleAuth, googleSignIn, googleSignOut } from '../lib/googleAuth.js'
-import { authenticate, loadSession, session } from '../lib/session.js'
-import { notify } from '../lib/toast.js'
+import { authenticate } from '../lib/session.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -26,7 +23,7 @@ const institutionValue = computed(() => form.institution === 'Other institution'
 watch(isRegister, () => { error.value = ''; fieldErrors.value = {}; form.password = ''; form.confirm = '' })
 onMounted(async () => {
   try {
-    const [catalog, stats] = await Promise.all([api('/public/proposals'), api('/public/overview'), loadSession()])
+    const [catalog, stats] = await Promise.all([api('/public/proposals'), api('/public/overview')])
     institutions.value = catalog.institutions
     overview.value = stats
   } catch { /* Authentication remains available if public metrics are unavailable. */ }
@@ -38,15 +35,6 @@ function fillDemo(role) {
   error.value = ''
 }
 
-async function connectGoogle() {
-  error.value = ''
-  try {
-    await googleSignIn()
-  } catch (err) {
-    error.value = err?.message || 'Unable to connect Google Sheets.'
-  }
-}
-
 async function submit() {
   error.value = ''
   fieldErrors.value = {}
@@ -56,12 +44,9 @@ async function submit() {
   }
   submitting.value = true
   try {
-    const result = await authenticate(isRegister.value ? '/auth/register' : '/auth/login', isRegister.value ? {
+    await authenticate(isRegister.value ? '/auth/register' : '/auth/login', isRegister.value ? {
       name: form.name, email: form.email, institution: institutionValue.value, password: form.password,
     } : { email: form.email, password: form.password })
-    if (isRegister.value && result?.sheetSynced === false) {
-      notify('Account created in portal session only — connect Google Sheets or configure a Service Account to save to the Credentials sheet.', 'error', 7500)
-    }
     const requested = String(route.query.redirect || '')
     await router.replace(requested.startsWith('/portal') ? requested : '/portal/overview')
   } catch (requestError) {
@@ -105,17 +90,6 @@ async function submit() {
         </form>
 
         <div v-if="!isRegister" class="demo-access"><div><span>Test Account</span><i></i></div><p>Explore either role with the seeded local accounts.</p><div class="demo-buttons"><button @click="fillDemo('admin')"><ShieldCheck :size="17" /><span><strong>Administrator</strong><small>Full CMI management</small></span></button><button @click="fillDemo('researcher')"><FlaskConical :size="17" /><span><strong>Researcher</strong><small>Submission workspace</small></span></button></div></div>
-        <div class="demo-access" style="margin-top: 14px;">
-          <div><span>Google Sheets Write Access</span><i></i></div>
-          <p v-if="session.sheetWrite?.mode === 'service-account'">Server Service Account active — changes sync automatically to Google Sheets without Google sign-in.</p>
-          <p v-else-if="session.sheetWrite?.mode === 'apps-script'">Apps Script bridge active — changes sync automatically to Google Sheets without Google sign-in.</p>
-          <template v-else>
-            <p v-if="googleAuth.connected">Connected as <strong>{{ googleAuth.email }}</strong> — changes save to your Google Sheets workbook.</p>
-            <p v-else>Connect your Google account to save new registrations and portal edits directly to Google Sheets.</p>
-            <GoogleSignInButton v-if="!googleAuth.connected" :label="googleAuth.loading ? 'Connecting…' : 'Sign in with Google'" :disabled="googleAuth.loading" @click="connectGoogle" />
-            <button v-else type="button" class="button button-secondary button-small" style="width: 100%;" @click="googleSignOut">Disconnect Google Sheets</button>
-          </template>
-        </div>
         <p class="auth-switch">{{ isRegister ? 'Already have an account?' : 'New to the research portal?' }} <RouterLink :to="isRegister ? '/login' : '/register'">{{ isRegister ? 'Sign in' : 'Create a researcher account' }} <ArrowRight :size="14" /></RouterLink></p>
         
       </div>

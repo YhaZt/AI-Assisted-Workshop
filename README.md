@@ -48,11 +48,11 @@ A full-stack research management system for MinSU CMI and its MIMAROPA consortiu
 
 - **Frontend:** Vue 3, Vue Router, Vite, Lucide icons, and locally bundled Manrope, Instrument Serif, and IBM Plex Mono fonts
 - **Backend:** Node.js and Express
-- **Database:** Google Sheets in `npm run dev` mode; local mode uses the bundled source snapshot when the live sheet is unavailable
+- **Database:** SQLite through `better-sqlite3`, with foreign keys, indexes, transactions, and WAL mode
 - **Authentication:** bcrypt password hashes, random 256-bit session tokens, SHA-256 token hashes in the database, and HTTP-only SameSite cookies
-- **Testing:** isolated API integration tests and Playwright browser journeys
+- **Testing:** isolated API integration tests and Playwright browser journeys using temporary databases
 
-Portal users do not need to sign in to Google to save changes in development mode. An owner-authorized Apps Script bridge or service account must be configured once; see the setup guide.
+No spreadsheet credentials, runtime CDN, external API, or public Google Sheets connection is required.
 
 ## Run the development system
 
@@ -62,15 +62,13 @@ Install dependencies:
 npm install
 ```
 
-Run the app in Google Sheets mode:
+Start the app:
 
 ```bash
 npm run dev
 ```
 
-This builds the frontend and starts Express in Sheets-required mode. It loads the configured spreadsheet at startup and writes portal edits through the server-side Apps Script bridge. The app does not use Google sign-in for these writes. Set up the bridge once by following [SETUP-MAC-SERVBAY.md](SETUP-MAC-SERVBAY.md#google-sheets-database-for-npm-run-dev), then run `npm run dev`.
-
-The server listens on port `3000` by default; set `PORT` in `.env` to change it.
+This builds the frontend and starts Express with the SQLite database. Open `http://localhost:5174`. Data is stored in `data/cmi.db` and persists between restarts.
 
 Open:
 
@@ -86,15 +84,11 @@ Open:
 | Administrator | `admin@minsu.edu.ph` | `CMIadmin2026!` |
 | Researcher | `researcher@minsu.edu.ph` | `Research2026!` |
 
-These are demonstration credentials. **Change them before deploying the system to a shared or public environment.** New public registrations always receive the researcher role.
+These are local demonstration credentials. **Change them before deploying the system to a shared or public environment.** New public registrations always receive the researcher role.
 
 ## Database and seed data
 
-In `npm run dev` mode, Google Sheets is the authoritative database. The project already includes Google's `googleapis` SDK; no additional package is needed. The server reads portfolio data and account rows from the configured workbook and sends create, edit, and delete operations to the same workbook through Apps Script. This mode does not load SQLite or the bundled snapshot as a fallback.
-
-`npm run start:local` is a separate local mode and does not provide the no-sign-in Sheets write bridge.
-
-The bundled source snapshot is used only when `npm run start:local` cannot read the live sheet. It contains:
+The default persistent database is `data/cmi.db`. On first startup, the server seeds:
 
 - 49 verified proposals and all 49 populated milestone/financial/risk records
 - **₱35,120,000 approved, ₱23,904,500 obligated, ₱18,015,000 disbursed, 51.3% overall BUR, and 14 High/Delayed projects**
@@ -105,16 +99,17 @@ The bundled source snapshot is used only when `npm run start:local` cannot read 
 
 The authoritative source is **Copy of MinSU CMI_GoogleSheetsMaster**, workbook `1UHvLucJ9uplIM2PdN2Bn1r8UKnowVOrbyaQx6gSA0OE`, snapshotted on 02 Dec 2026. Exact formatted-value CSVs, the XLSX export, underlying formula evidence, and a JSON snapshot are retained in `source-workbook/` and `src/data/source-snapshot.json`.
 
-Configuration environment variables (stored in the ignored `.env` file):
+Initialization runs only when each corresponding table is empty. A one-time `authoritative-source-2026-12-02` migration replaces untouched legacy seed data on existing installations. It preserves custom metadata, custom financial values, user-created records, and committee edits; only financial rows that exactly match the old blank baseline are populated automatically. Subsequent accounts, submissions, profile edits, and admin changes persist in SQLite. New proposal IDs begin at `101` so they cannot collide with source compliance IDs through `100`.
 
-- `PORT` — API port, default `3000` (`npm run start:local` sets it to `5173`)
-- `CMI_SHEET_ID` — Google Sheets workbook ID; defaults to the workbook shipped with this project
-- `CMI_APPS_SCRIPT_URL` — deployed Apps Script web app URL
-- `CMI_APPS_SCRIPT_SECRET` — shared secret checked by the Apps Script bridge
+Configuration environment variables:
+
+- `PORT` — server port, default `5174`
+- `CMI_DB_PATH` — alternate SQLite file path
+- `CMI_DATA_DIR` — alternate default data directory
 - `COOKIE_SECURE=true` — require HTTPS for the session cookie in production
 - `CMI_EMBEDDED_PREVIEW=true` — use a Secure, `SameSite=None`, partitioned (CHIPS) session cookie for a cross-site HTTPS preview frame; also enables `Secure`
 
-See [WORKBOOK-COVERAGE.md](WORKBOOK-COVERAGE.md) for the exact sheet mapping, formulas, source anomalies, and the distinction between project actuals and operational-plan benchmarks.
+The original Google Sheets workbook is used only as a verified source snapshot. The portal does **not** claim live synchronization and performs no writes to Google Sheets. See [WORKBOOK-COVERAGE.md](WORKBOOK-COVERAGE.md) for the exact seven-sheet mapping, formulas, source anomalies, and the distinction between project actuals and operational-plan benchmarks.
 
 ## Production build and single-server deployment
 
@@ -130,7 +125,7 @@ Then serve the production frontend and API from Express on the same port:
 PORT=5173 COOKIE_SECURE=true npm start
 ```
 
-`COOKIE_SECURE=true` should only be enabled when the deployment is actually served over HTTPS. Keep the Apps Script URL and secret in the server environment, not in frontend code. For persistent account and portfolio changes, configure the Google Sheets bridge or a service account.
+`COOKIE_SECURE=true` should only be enabled when the deployment is actually served over HTTPS. Keep `data/cmi.db` on persistent storage and back it up together with any deployment migration process.
 
 For an internet-facing deployment, also configure the platform’s HTTPS proxy, persistent volume, secrets/credential rotation, database backups, and appropriate process monitoring.
 
@@ -144,7 +139,7 @@ npm run resume
 
 This listens on port `5173` with `COOKIE_SECURE=true` and `CMI_EMBEDDED_PREVIEW=true`. No separate Vite or API process is required for the production preview. Stop an existing process on that port before running the command again. For HTTP-only local use, run `npm run serve` without those preview variables.
 
-Sessions are held by the running server and represented in the browser by an HTTP-only cookie. The embedded preview uses CHIPS (`Secure; SameSite=None; Partitioned`) so modern browsers can retain the cookie when third-party cookies are restricted. Ordinary top-level deployments retain `SameSite=Lax`. A non-login HTTP 401 clears stale account state and returns the user to sign-in with the intended portal destination preserved.
+Sessions are stored in SQLite rather than browser-only storage. The embedded preview uses CHIPS (`Secure; SameSite=None; Partitioned`) so modern browsers can retain the HTTP-only session when third-party cookies are restricted. Ordinary top-level deployments retain `SameSite=Lax`. A non-login HTTP 401 clears stale account state and returns the user to sign-in with the intended portal destination preserved.
 
 ### Interface system
 
@@ -164,12 +159,9 @@ Run all isolated tests:
 npm test
 ```
 
-The Apps Script bridge's focused protocol and write-safety checks can also be run with `npm run test:sheets-bridge`.
-
 Or run them separately:
 
 ```bash
-npm run test:sheets-bridge
 npm run test:source
 npm run test:api
 npm run test:migration
@@ -184,11 +176,11 @@ The source-parity suite checks all seven sheets row by row: 49×11 proposal fiel
 
 The API suite verifies registration and password rules, role restrictions, researcher ownership, drafts/submissions, admin review, financial fields, compliance uniqueness, directory CRUD, strategic-link preservation, password changes, account disabling, audit activity, and logout/session revocation.
 
-The browser suite verifies the public explorer, researcher registration and route protection, draft/submission workflows, admin review and CSV export, researcher and compliance creation, strategic-plan editing, user administration, audit views, and mobile navigation. Each suite starts its own test server so QA activity does not affect a separate running portal.
+The browser suite verifies the public explorer, researcher registration and route protection, draft/submission workflows, admin review and CSV export, researcher and compliance creation, strategic-plan editing, user administration, audit views, and mobile navigation. Each suite starts isolated test servers with a temporary database and removes it afterward; portal seed data is not contaminated by QA records.
 
 The session suite starts and stops its own temporary API to verify that an HTTP-only session still authorizes the dashboard after a complete backend process restart.
 
-The framed-session suite reproduces Arena’s cross-site preview environment with Chromium’s third-party cookie restrictions enabled. It verifies login, dashboard access, full-frame reload, protected admin navigation, cookie partitioning, and sign-out against an isolated production server. Running it automatically builds the frontend first.
+The framed-session suite reproduces Arena’s cross-site preview environment with Chromium’s third-party cookie restrictions enabled. It verifies login, dashboard access, full-frame reload, protected admin navigation, cookie partitioning, and sign-out against an isolated production server and temporary database. Running it automatically builds the frontend first.
 
 To smoke-test an already running embedded production preview on port `5173`:
 
