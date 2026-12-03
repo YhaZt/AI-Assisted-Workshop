@@ -59,7 +59,7 @@ async function submit() {
 <template>
   <div class="auth-page">
     <aside class="auth-story">
-      <div class="auth-story-top"><RouterLink to="/"><BrandMark light /></RouterLink><RouterLink to="/" class="auth-back"><ArrowLeft :size="16" /> Back to public site</RouterLink></div>
+      <div class="auth-story-top"><RouterLink to="/"><BrandMark light /></RouterLink><RouterLink to="/" class="auth-back"></RouterLink></div>
       <div class="auth-story-content">
         <span class="eyebrow">RESEARCH, BETTER COORDINATED</span>
         <h1>Your work belongs<br>in the <em>bigger picture.</em></h1>
@@ -73,7 +73,7 @@ async function submit() {
     <main class="auth-main">
       <div class="auth-mobile-brand"><RouterLink to="/"><BrandMark /></RouterLink><RouterLink to="/"><ArrowLeft :size="17" /> Home</RouterLink></div>
       <div class="auth-form-wrap">
-        <div class="auth-heading"><span class="auth-lock"><LockKeyhole :size="21" /></span><span class="eyebrow">{{ isRegister ? 'RESEARCHER REGISTRATION' : 'SECURE PORTAL ACCESS' }}</span><h2>{{ isRegister ? 'Create your account' : 'Welcome back' }}</h2><p>{{ isRegister ? 'Start submitting and tracking your research proposals.' : 'Sign in to continue to your research workspace.' }}</p></div>
+        <div class="auth-heading"><span class="eyebrow">{{ isRegister ? 'RESEARCHER REGISTRATION' : 'SECURE PORTAL ACCESS' }}</span><h2>{{ isRegister ? 'Create your account' : 'Welcome back' }}</h2><p>{{ isRegister ? 'Start submitting and tracking your research proposals.' : 'Sign in to continue to your research workspace.' }}</p></div>
 
         <form class="auth-form" novalidate @submit.prevent="submit">
           <div v-if="isRegister" class="field-group"><label for="name">Full name</label><div class="input-with-icon"><UserRound :size="18" /><input id="name" v-model.trim="form.name" autocomplete="name" placeholder="Dr. Juan Dela Cruz" required /></div><small v-if="fieldErrors.name" class="field-error">{{ fieldErrors.name }}</small></div>
@@ -89,9 +89,9 @@ async function submit() {
           <button class="button button-primary auth-submit" type="submit" :disabled="submitting || (isRegister && (!form.name || !form.email || !institutionValue || !form.password || !form.confirm))"><span v-if="submitting" class="spinner"></span>{{ submitting ? 'Please wait…' : (isRegister ? 'Create researcher account' : 'Sign in to portal') }}<ArrowRight v-if="!submitting" :size="17" /></button>
         </form>
 
-        <div v-if="!isRegister" class="demo-access"><div><span>LOCAL DEMONSTRATION ACCESS</span><i></i></div><p>Explore either role with the seeded local accounts.</p><div class="demo-buttons"><button @click="fillDemo('admin')"><ShieldCheck :size="17" /><span><strong>Administrator</strong><small>Full CMI management</small></span></button><button @click="fillDemo('researcher')"><FlaskConical :size="17" /><span><strong>Researcher</strong><small>Submission workspace</small></span></button></div></div>
+        <div v-if="!isRegister" class="demo-access"><div><span>Test Account</span><i></i></div><p>Explore either role with the seeded local accounts.</p><div class="demo-buttons"><button @click="fillDemo('admin')"><ShieldCheck :size="17" /><span><strong>Administrator</strong><small>Full CMI management</small></span></button><button @click="fillDemo('researcher')"><FlaskConical :size="17" /><span><strong>Researcher</strong><small>Submission workspace</small></span></button></div></div>
         <p class="auth-switch">{{ isRegister ? 'Already have an account?' : 'New to the research portal?' }} <RouterLink :to="isRegister ? '/login' : '/register'">{{ isRegister ? 'Sign in' : 'Create a researcher account' }} <ArrowRight :size="14" /></RouterLink></p>
-        <p v-if="isRegister" class="auth-policy"><ShieldCheck :size="15" /> Public registration creates researcher accounts only. Administrator access is assigned by an existing administrator.</p>
+        
       </div>
     </main>
   </div>
