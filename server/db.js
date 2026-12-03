@@ -7,7 +7,7 @@ import {
   milestones as fallbackMilestones,
   compliance as fallbackCompliance,
 } from '../src/data/portfolio.js'
-import { loadPortfolioFromGoogleSheets, loadCredentialsFromGoogleSheets, getSheetId, getSheetUrl } from './sheets.js'
+import { loadPortfolioFromGoogleSheets, loadCredentialsFromGoogleSheets, getSheetId, getSheetUrl, getSheetWriteStatus } from './sheets.js'
 
 export const now = () => new Date().toISOString()
 
@@ -309,6 +309,11 @@ export async function syncCredentialsFromSheets(accessToken = null) {
 }
 
 export async function initStore() {
+  const sheetsRequired = process.env.CMI_DB_MODE === 'sheets'
+  if (sheetsRequired && !getSheetWriteStatus().ready) {
+    throw new Error('[Google Sheets DB] Configure CMI_APPS_SCRIPT_URL and CMI_APPS_SCRIPT_SECRET (or a Google Service Account) before running npm run dev.')
+  }
+
   try {
     const meta = await syncFromSheets({ preserveSessions: false })
     console.log(
@@ -317,6 +322,9 @@ export async function initStore() {
     )
     return meta
   } catch (error) {
+    if (sheetsRequired) {
+      throw new Error(`[Google Sheets DB] Could not load the configured spreadsheet. No local snapshot was loaded: ${error.message}`, { cause: error })
+    }
     console.warn(`[Google Sheets DB] Live sheet load failed (${error.message}); using local snapshot fallback.`)
     populateStore({
       mode: 'local-fallback',

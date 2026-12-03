@@ -78,10 +78,11 @@ function getServiceAccountAuth() {
 
 function getAppsScriptConfig() {
   const url = String(process.env.CMI_APPS_SCRIPT_URL || '').trim()
-  if (!url) return null
+  const secret = String(process.env.CMI_APPS_SCRIPT_SECRET || '').trim()
+  if (!url || !secret) return null
   return {
     url,
-    secret: String(process.env.CMI_APPS_SCRIPT_SECRET || '').trim(),
+    secret,
   }
 }
 
@@ -226,6 +227,11 @@ async function fetchSheetValuesApi(sheetId, range, accessToken) {
 }
 
 async function readSheetRows(sheetId, sheetName, accessToken) {
+  if (shouldUseAppsScript(accessToken)) {
+    const data = await callAppsScript({ action: 'read', sheetId, tabName: sheetName })
+    if (!Array.isArray(data?.rows)) throw new Error(`Apps Script returned no rows for sheet "${sheetName}".`)
+    return data.rows.filter(row => row.some(cell => String(cell ?? '').trim() !== ''))
+  }
   const client = getSheetsApiClient(accessToken)
   if (client) {
     try {
@@ -426,7 +432,7 @@ async function callAppsScript(payload) {
     signal: AbortSignal.timeout(20000),
   })
   const data = await response.json().catch(() => ({}))
-  if (!response.ok || data.ok === false || data.error) {
+  if (!response.ok || data.ok !== true || data.error) {
     const err = new Error(data.error || `Apps Script write failed (HTTP ${response.status})`)
     err.status = response.status >= 400 ? response.status : 502
     throw err

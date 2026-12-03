@@ -1,6 +1,6 @@
 # MinSU CMI Portal — macOS + ServBay Setup
 
-This project runs on **Node.js + Express + SQLite**. You do **not** need Laravel, PHP, MySQL, MariaDB, Apache, or a separate database installation.
+This project runs on **Node.js + Express**. `npm run dev` uses Google Sheets as its database; follow the no-sign-in bridge setup below. `npm run start:local` is a separate local mode. You do **not** need Laravel, PHP, MySQL, MariaDB, Apache, or a separate database installation.
 
 ## 1. Install Node.js in ServBay
 
@@ -64,9 +64,9 @@ Leave this terminal open. Then visit:
 http://localhost:5173
 ```
 
-Express serves both the website and its `/api` backend on this one port. On the first startup, the app creates `data/cmi.db` and loads the authoritative populated snapshot automatically: 49 proposals and milestone records (₱35,120,000 approved / ₱18,015,000 disbursed), 49 researchers, 100 compliance rows, nine objectives, and five committee benchmarks. There is no database import command.
+Express serves both the website and its `/api` backend on this one port. It loads the public Google Sheet when available; otherwise it uses the bundled demonstration snapshot. Local-mode edits are held only while the server is running. Use the Google Sheets setup below with `npm run dev` when changes must persist to the workbook.
 
-The administrator sidebar includes **Budget & milestones** for approved/obligated/disbursed amounts, BUR, dates, elapsed days, risk, and the workbook's nine-field milestone export. It also shows the populated ₱4,551,000 operational-plan benchmark, all 14 committee/objective reference rows, plan CSV export, and the live formula center. **Strategic plan** contains all nine objectives, five committee benchmark rows, and the seven-sheet coverage ledger. `WORKBOOK-COVERAGE.md` documents every source field and formula. Existing databases receive a one-time authoritative-source upgrade on startup: untouched legacy blank-financial rows are populated, while custom metadata, custom finances, user-created records, and committee edits are preserved. Later spreadsheet edits are not synchronized automatically. See `WORKBOOK-COVERAGE.md` for the workbook’s grouped-total and LGU-range discrepancies and the portal’s raw-join reconciliation.
+The administrator sidebar includes **Budget & milestones** for approved/obligated/disbursed amounts, BUR, dates, elapsed days, risk, and the workbook's nine-field milestone export. It also shows the populated ₱4,551,000 operational-plan benchmark, all 14 committee/objective reference rows, plan CSV export, and the live formula center. **Strategic plan** contains all nine objectives, five committee benchmark rows, and the seven-sheet coverage ledger. `WORKBOOK-COVERAGE.md` documents every source field and formula. The workbook's grouped-total and LGU-range discrepancies and the portal's raw-join reconciliation are documented in `WORKBOOK-COVERAGE.md`.
 
 ### Demonstration accounts
 
@@ -97,59 +97,37 @@ For ordinary local use, do **not** enable `COOKIE_SECURE` or `CMI_EMBEDDED_PREVI
 
 ## Data persistence and backups
 
-- Data is stored in `data/cmi.db` inside the project.
-- Accounts and record changes survive server and Mac restarts.
-- To reset everything to the original demonstration seed, stop the server, remove `data/cmi.db` and any `data/cmi.db-wal` or `data/cmi.db-shm` files, then start again. **This permanently removes local changes.**
-- For a backup, stop the server and copy `data/cmi.db` somewhere safe. Keep the project folder writable.
-- The portal does not automatically synchronize later Excel or Google Sheets edits.
+- In `npm run dev` mode, account and record changes are written to the configured Google Sheet.
+- In `npm run start:local` mode, unsynchronized changes last only until the server stops.
+- Back up the Google Sheet using Google Sheets' version history or by exporting a copy.
 
-## Optional development mode
+## Google Sheets database for `npm run dev`
 
-Use the single-server mode above for normal use. If you are editing the Vue source and want hot reload, open two ServBay terminals in the project folder.
+The project already includes Google's `googleapis` SDK. Google does not allow an SDK to write to a spreadsheet anonymously, so the no-Google-sign-in setup uses a small Apps Script bridge that runs as you. Your Google account must have Editor access to the workbook. The bridge URL and secret stay on the Node server; do not put them in frontend code or commit `.env`.
 
-Terminal 1 — Express API:
+1. Open [script.google.com](https://script.google.com) while signed in to the Google account that can edit the workbook, create a project, and replace its code with [`google-sheets-bridge.gs`](./google-sheets-bridge.gs).
+2. In **Project Settings → Script properties**, add `CMI_APPS_SCRIPT_SECRET` with a newly generated random value. For example, run `openssl rand -hex 32` in Terminal and keep the value private.
+3. Click **Deploy → New deployment**, choose **Web app**, set **Execute as** to **Me**, and set access to **Anyone** if Google Workspace policy allows it. Deploy and authorize the requested spreadsheet access. Copy the deployment URL ending in `/exec`.
+4. Create `.env` in the project root (it is ignored by Git) with the deployment URL and the exact same secret:
 
-```bash
-npm run server
-```
+   ```dotenv
+   CMI_SHEET_ID=1d2mVic7DJCnKqMYugRhUHk1h0EW4FxiSUMz1rM2C-aI
+   CMI_APPS_SCRIPT_URL=https://script.google.com/macros/s/DEPLOYMENT_ID/exec
+   CMI_APPS_SCRIPT_SECRET=the-same-private-random-value
+   PORT=3000
+   ```
 
-Terminal 2 — Vite frontend:
+5. Run `npm run dev` and open `http://localhost:3000`. If the workbook cannot be read or write access is not configured, startup stops with an error instead of loading local data. Confirm the login screen reports **Apps Script bridge active**.
 
-```bash
-npm run dev -- --port 5173
-```
+Apps Script's **Anyone** deployment makes its URL reachable publicly, but writes are rejected unless the request includes the secret. Keep the secret private and rotate it in both Apps Script properties and `.env` if exposed. If your organization disallows anonymous web apps, configure a Google Service Account instead and share the workbook with its service-account email; the portal still will not need Google sign-in.
 
-Open `http://localhost:5173`. Vite proxies `/api` requests to Express on port `5174`.
-
-After source changes, return to single-server mode with:
-
-```bash
-npm run build
-npm run start:local
-```
+`npm run start:local` remains separate and can use local fallback data. It does not use the Sheets-required behavior enabled by `npm run dev`.
 
 ## Troubleshooting
 
 ### `node: command not found` or the wrong Node version
 
 Use a **ServBay Terminal**, confirm Node.js 22 is installed and enabled under ServBay **Packages**, then run `node -v` again. The included `.servbay.config` applies when ServBay detects the project directory.
-
-### `better-sqlite3`, `node-gyp`, or compilation errors
-
-Install Apple's command-line build tools, then reinstall the dependencies:
-
-```bash
-xcode-select --install
-```
-
-After that installation finishes:
-
-```bash
-rm -rf node_modules
-npm run setup:local
-```
-
-This is usually unnecessary when a prebuilt Mac binary is available.
 
 ### `EADDRINUSE` or port 5173 is already used
 

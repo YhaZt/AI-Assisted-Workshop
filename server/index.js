@@ -137,9 +137,9 @@ async function runSheetOp(req, op) {
   const sheetsRequired = process.env.CMI_DB_MODE === 'sheets'
   if (!status.ready) {
     if (sheetsRequired) {
-      const err = new Error('Google Sheets write access is not connected. Sign in with Google to save changes directly to your spreadsheet.')
+      const err = new Error('Google Sheets write access is not configured. Set up the Apps Script bridge or a Google Service Account before saving.')
       err.status = 428
-      err.code = 'GOOGLE_AUTH_REQUIRED'
+      err.code = 'GOOGLE_SHEETS_WRITE_NOT_CONFIGURED'
       throw err
     }
     return {
