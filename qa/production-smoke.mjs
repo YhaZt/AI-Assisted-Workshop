@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { chromium } from '@playwright/test'
+
+const base = process.env.CMI_TEST_URL || 'http://127.0.0.1:5173'
+const browser = await chromium.launch({ headless: true })
+const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+const page = await context.newPage()
+const errors = []
+page.on('pageerror', error => errors.push(error.message))
+page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+
+async function signInAdmin() {
+  await page.goto(`${base}/#/login`, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /Administrator Full CMI management/ }).click()
+  await page.getByRole('button', { name: 'Sign in to portal' }).click()
+  await page.waitForURL(/portal\/overview/)
+  await page.waitForLoadState('networkidle')
+  await page.locator('.welcome-banner').waitFor()
+}
+
+try {
+  await page.goto(`${base}/#/`, { waitUntil: 'networkidle' })
+  assert.equal(await page.locator('.research-card').count(), 6)
+  assert.match(await page.locator('.results-caption').innerText(), /49 research records/)
+  await page.screenshot({ path: 'qa/system/production-atlas-hero.png' })
+  console.log('✓ Express serves the production landing page and public research index')
+
+  await signInAdmin()
+  assert.equal(await page.locator('.page-error').count(), 0)
+  const session = (await context.cookies()).find(cookie => cookie.name === 'cmi_session')
+  assert.equal(session?.httpOnly, true)
+  assert.equal(session?.sameSite, process.env.CMI_TEST_EMBEDDED === 'true' ? 'None' : 'Lax')
+  await page.screenshot({ path: 'qa/system/production-atlas-admin.png', fullPage: true })
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.equal(await page.locator('.welcome-banner').count(), 1)
+  console.log('✓ Same-origin login establishes an HTTP-only session and survives reload')
+
+  await page.goto(`${base}/#/portal/researchers`)
+  await page.locator('.data-table tbody tr').first().waitFor()
+  assert.equal(await page.locator('.data-table tbody tr').count(), 12)
+  assert.match(await page.locator('.table-result-line').innerText(), /49 researcher profiles/)
+  await page.screenshot({ path: 'qa/system/production-atlas-researchers.png', fullPage: true })
+  console.log('✓ Protected admin researcher management loads on the production origin')
+
+  await page.goto(`${base}/#/portal/budgets`)
+  await page.locator('.budget-reference-table tbody tr').first().waitFor()
+  assert.equal(await page.locator('.budget-reference-table tbody tr').count(), 5)
+  assert.match(await page.locator('.budget-plan-hero').innerText(), /4,551,000/)
+  const budgetMetrics = await page.locator('.metric-grid').innerText()
+  assert.match(budgetMetrics, /35,120,000/)
+  assert.match(budgetMetrics, /23,904,500/)
+  assert.match(budgetMetrics, /18,015,000/)
+  assert.match(budgetMetrics, /51.3%/)
+  assert.match(budgetMetrics, /49 of 49 filtered projects have risk statuses/)
+  assert.doesNotMatch(budgetMetrics, /Not reported|Not assessed/)
+  assert.equal(await page.locator('.formula-table tbody tr').count(), 14)
+  assert.match(await page.locator('.formula-table').innerText(), /10 KPI · 24 all records/)
+  await page.locator('.source-reconciliation > summary').click()
+  const reconciliation = await page.locator('.source-reconciliation').innerText()
+  assert.match(reconciliation, /44,650,000/)
+  assert.match(reconciliation, /34,195,000/)
+  assert.match(reconciliation, /35,710,000/)
+  assert.match(reconciliation, /14,864,000/)
+  await page.evaluate(() => scrollTo(0, 0))
+  await page.screenshot({ path: 'qa/system/production-budget-formulas.png', fullPage: true })
+  console.log('✓ Production Budget shows exact populated actuals, 14 formula rules, and source reconciliation')
+
+  await page.goto(`${base}/#/portal/compliance`)
+  await page.locator('.data-table tbody tr').first().waitFor()
+  assert.equal(await page.locator('.data-table tbody tr').count(), 15)
+  assert.match(await page.locator('.table-pagination').innerText(), /Page 1 of 7/)
+  const complianceMetrics = await page.locator('.metric-grid').innerText()
+  assert.match(complianceMetrics, /100/)
+  assert.match(complianceMetrics, /49/)
+  assert.match(complianceMetrics, /24/)
+  assert.match(await page.locator('.integrity-banner').innerText(), /10 LGU adoptions/)
+  await page.getByRole('searchbox', { name: 'Search compliance records' }).fill('MSU_2026_100')
+  assert.equal(await page.locator('.data-table tbody tr').count(), 1)
+  assert.match(await page.locator('.data-table tbody tr').innerText(), /Unlinked source record/)
+  assert.match(await page.locator('.data-table tbody tr').innerText(), /MSU_2026_100/)
+  await page.getByRole('button', { name: 'Clear search' }).click()
+  await page.screenshot({ path: 'qa/system/production-compliance-populated.png', fullPage: true })
+  console.log('✓ Production compliance preserves 100 records, 49 links, 51 source IDs, and both LGU scopes')
+  assert.deepEqual(errors, [])
+
+  // The following revocation intentionally produces HTTP 401 responses.
+  await context.request.post(`${base}/api/auth/logout`)
+  await page.goto(`${base}/#/portal/proposals`)
+  await page.waitForURL(/#\/login\?redirect=/)
+  assert.match(decodeURIComponent(page.url()), /redirect=\/portal\/proposals/)
+  assert.match(await page.locator('.app-toast').innerText(), /session has expired/i)
+  console.log('✓ A revoked session returns to sign-in with the intended destination preserved')
+
+  await signInAdmin()
+  console.log('✓ A fresh login succeeds immediately after stale-session recovery')
+  assert.deepEqual(errors.filter(error => !error.includes('401 (Unauthorized)')), [])
+  console.log('✓ Zero unexpected browser runtime errors')
+} finally {
+  await browser.close()
+}

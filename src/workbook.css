@@ -1,0 +1,138 @@
+/* Seven-sheet workbook content — extends the existing atlas without changing its layout system. */
+.financial-metric { font-size: clamp(23px, 2.15vw, 34px) !important; letter-spacing: -.6px; }
+.unreported-metric { color: #718076 !important; font-family: 'Instrument Serif', Georgia, serif !important; font-size: clamp(22px, 2vw, 31px) !important; font-style: italic; font-weight: 400 !important; letter-spacing: -.2px !important; }
+.table-money { font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: #4e6558; white-space: nowrap; }
+.table-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.table-actions .row-action { display: inline-flex; align-items: center; justify-content: center; }
+.date-range { display: flex; align-items: center; gap: 5px; font-family: 'IBM Plex Mono', monospace; font-size: 8px; white-space: nowrap; }
+.risk-label { display: inline-flex; padding: 5px 7px; border: 1px solid #b8c2b4; color: #64766a; background: #ecefe6; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.risk-label.alert { color: #a54c30; border-color: #dca88f; background: #f5e0d3; }
+.budget-table { min-width: 1110px; }
+.objective-finance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 17px 0; padding: 12px 0; border-block: 1px solid #d0d6ca; }
+.objective-finance span { color: #718076; font-family: 'IBM Plex Mono', monospace; font-size: 7px; text-transform: uppercase; }
+.objective-finance strong { display: block; margin-top: 5px; color: #29473b; font-size: 9px; font-weight: 500; }
+.committee-admin-grid > article { position: relative; }
+.committee-card-finance { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; width: 100%; padding-top: 13px; border-top: 1px solid #d2d8cc; }
+.committee-card-finance span { color: #6b7b70; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.committee-card-finance b { float: right; color: #29473b; font-weight: 500; }
+.committee-focus { grid-column: 1 / -1; margin: 0; color: #6a776e; font-size: 9px; line-height: 1.5; }
+.committee-edit { position: absolute; top: 15px; right: 15px; }
+.committee-total-line { display: flex; align-items: center; gap: 22px; padding: 18px 21px; border-top: 1px solid #a7b3a5; color: #617267; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.committee-total-line strong { color: #173b31; font-size: 14px; }
+.committee-total-line span:last-child { margin-left: auto; }
+.workbook-coverage-panel { margin-top: 23px; }
+.workbook-table td:first-child { width: 55%; }
+.workbook-table td { vertical-align: top; }
+.workbook-table .table-secondary { max-width: 620px; line-height: 1.6; white-space: normal; }
+.workbook-notes { border-top: 1px solid #a7b3a5; background: #eceee4; }
+.workbook-notes summary { padding: 17px 21px; cursor: pointer; color: #9e5035; font-family: 'IBM Plex Mono', monospace; font-size: 9px; text-transform: uppercase; }
+.workbook-notes ul { margin: 0; padding: 0 35px 22px 45px; color: #5c6e61; font-size: 10px; line-height: 1.75; }
+.workbook-notes li + li { margin-top: 8px; }
+.workbook-kpi-panel { display: flex; flex-direction: column; }
+.workbook-kpi-ledger { display: grid; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(4, 1fr); flex: 1; }
+.workbook-kpi-ledger > div { display: flex; align-items: center; justify-content: space-between; gap: 15px; min-height: 48px; padding: 12px 19px; border-bottom: 1px solid #d4dacd; }
+.workbook-kpi-ledger > div:nth-child(odd) { border-right: 1px solid #d4dacd; }
+.workbook-kpi-ledger > div:nth-last-child(-n+2) { border-bottom: 0; }
+.workbook-kpi-ledger span { color: #64756a; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.workbook-kpi-ledger strong { color: #173b31; font-family: 'IBM Plex Mono', monospace; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.committee-budget-chart { display: grid; gap: 15px; padding: 19px; }
+.committee-budget-chart > div > header { display: flex; justify-content: space-between; gap: 15px; margin-bottom: 8px; }
+.committee-budget-chart > div > header strong { color: #29473b; font-size: 10px; }
+.committee-budget-chart > div > header span { color: #76847a; font-family: 'IBM Plex Mono', monospace; font-size: 7px; }
+.budget-bar-row { display: grid; grid-template-columns: 57px minmax(35px, 1fr) 63px; align-items: center; gap: 7px; margin: 5px 0; }
+.budget-bar-row > span, .budget-bar-row > strong { color: #687a6e; font-family: 'IBM Plex Mono', monospace; font-size: 7px; font-weight: 400; }
+.budget-bar-row > strong { text-align: right; }
+.budget-bar-row > div { height: 5px; background: #dce2d7; }
+.budget-bar-row i { display: block; height: 100%; }
+.budget-bar-row i.approved { background: #285f4c; }
+.budget-bar-row i.disbursed { background: var(--atlas-orange); }
+.committee-budget-chart footer { display: flex; justify-content: space-between; gap: 12px; color: #6b7b70; font-family: 'IBM Plex Mono', monospace; font-size: 7px; }
+.committee-budget-chart footer span { display: inline-flex; align-items: center; gap: 4px; }
+.chart-source-note { margin: 0; padding: 12px 18px; border-top: 1px solid #d2d8cc; color: #6b7b70; background: #eceee5; font-size: 9px; line-height: 1.55; }
+.budget-plan-hero { display: flex; align-items: center; justify-content: space-between; gap: 35px; margin-bottom: 22px; padding: 27px 30px; border: 1px solid #0e342b; background: #123d32; color: #edf0e5; }
+.budget-plan-hero .eyebrow { color: #9fb6a6; }
+.budget-plan-hero h3 { margin: 9px 0 7px; font-family: 'Instrument Serif', Georgia, serif; font-size: clamp(25px, 2.4vw, 38px); font-weight: 400; line-height: 1.08; }
+.budget-plan-hero p { max-width: 700px; margin: 0; color: #b7c8ba; font-size: 10px; line-height: 1.65; }
+.budget-plan-hero dl { display: flex; flex: 0 0 auto; gap: 0; margin: 0; }
+.budget-plan-hero dl > div { min-width: 90px; padding: 3px 20px; border-left: 1px solid #426357; }
+.budget-plan-hero dt { color: #a8bcac; font-family: 'IBM Plex Mono', monospace; font-size: 7px; text-transform: uppercase; }
+.budget-plan-hero dd { margin: 8px 0 0; color: #f0f1e8; font-family: 'Instrument Serif', Georgia, serif; font-size: 28px; }
+.budget-reference-panel { margin-bottom: 22px; }
+.budget-reference-panel .panel-heading p { max-width: 720px; margin: 7px 0 0; color: #68796e; font-size: 10px; line-height: 1.55; }
+.budget-reference-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 13px 19px; border-block: 1px solid #d0d7ca; background: #f0f1e9; }
+.segmented-control { display: inline-flex; border: 1px solid #a9b5a6; background: #e4e8dd; }
+.segmented-control button { display: inline-flex; align-items: center; gap: 7px; padding: 9px 13px; border: 0; background: transparent; color: #5f7165; cursor: pointer; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.segmented-control button + button { border-left: 1px solid #a9b5a6; }
+.segmented-control button.active { background: #173f34; color: #f0f2e9; }
+.budget-reference-table { min-width: 1030px; }
+.budget-reference-table td { vertical-align: top; }
+.budget-reference-table td:first-child { width: 31%; }
+.budget-reference-table .reference-code { max-width: 330px; white-space: normal; line-height: 1.55; }
+.reference-money { color: #173f34; font-family: 'IBM Plex Mono', monospace; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.budget-reference-table tfoot td { padding: 15px 18px; border-top: 1px solid #a8b3a5; background: #e7ebe0; color: #64756a; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.budget-reference-table tfoot td:nth-child(2) { color: #173f34; font-size: 12px; font-weight: 600; }
+.source-reconciliation { margin-bottom: 22px; border-color: #d7b69c; }
+.source-reconciliation > summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 21px; cursor: pointer; list-style: none; color: #995438; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.source-reconciliation > summary::-webkit-details-marker { display: none; }
+.source-reconciliation > summary > span { display: flex; align-items: center; gap: 11px; }
+.source-reconciliation > summary strong { display: block; margin-top: 4px; color: #5f4434; font-family: 'Manrope', sans-serif; font-size: 12px; }
+.source-reconciliation > p { margin: 0; padding: 13px 21px; border-block: 1px solid #dfc8b5; background: #f5eee4; color: #6f5b4b; font-size: 10px; line-height: 1.6; }
+.reconciliation-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.reconciliation-grid article { padding: 18px 20px; }
+.reconciliation-grid article + article { border-left: 1px solid #ddcaba; }
+.reconciliation-grid span { display: block; color: #7a6656; font-family: 'IBM Plex Mono', monospace; font-size: 7px; line-height: 1.5; text-transform: uppercase; }
+.reconciliation-grid strong { display: block; margin: 8px 0 6px; color: #543e30; font-family: 'Instrument Serif', Georgia, serif; font-size: 24px; font-weight: 400; }
+.reconciliation-grid small { display: block; color: #776659; font-size: 9px; line-height: 1.5; }
+.workbook-formula-center { margin-top: 23px; }
+.workbook-formula-center > summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 19px 21px; cursor: pointer; list-style: none; }
+.workbook-formula-center > summary::-webkit-details-marker { display: none; }
+.workbook-formula-center > summary > span { display: flex; align-items: center; gap: 12px; color: #65766b; font-family: 'IBM Plex Mono', monospace; font-size: 8px; }
+.workbook-formula-center > summary strong { display: block; margin-top: 4px; color: #203d32; font-family: 'Manrope', sans-serif; font-size: 14px; }
+.formula-intro { margin: 0; padding: 12px 21px; border-block: 1px solid #d0d7ca; background: #eef0e7; color: #68796e; font-size: 10px; line-height: 1.6; }
+.formula-table td { vertical-align: top; line-height: 1.6; }
+.formula-table td:first-child { width: 20%; }
+.formula-table td:nth-child(2) { width: 28%; }
+.formula-table td:nth-child(3) { width: 37%; color: #5e7064; font-size: 10px; }
+.formula-table code { display: block; color: #88492f; font-family: 'IBM Plex Mono', monospace; font-size: 8px; white-space: normal; overflow-wrap: anywhere; }
+.formula-sheet { line-height: 1.5; white-space: normal; }
+.formula-result { color: #173f34; font-family: 'IBM Plex Mono', monospace; font-size: 9px; font-weight: 500; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .reconciliation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reconciliation-grid article:nth-child(3) { border-left: 0; border-top: 1px solid #ddcaba; }
+  .reconciliation-grid article:nth-child(4) { border-top: 1px solid #ddcaba; }
+  .budget-plan-hero { align-items: flex-start; flex-direction: column; gap: 22px; }
+  .budget-plan-hero dl { width: 100%; }
+  .budget-plan-hero dl > div { flex: 1; }
+  .workbook-kpi-ledger { grid-template-columns: 1fr; }
+  .workbook-kpi-ledger > div:nth-child(odd) { border-right: 0; }
+  .workbook-kpi-ledger > div:nth-last-child(2) { border-bottom: 1px solid #d4dacd; }
+}
+@media (max-width: 780px) {
+  .budget-table, .budget-reference-table { min-width: 0; }
+  .budget-reference-table tfoot { display: none; }
+  .budget-reference-toolbar { align-items: stretch; flex-direction: column; }
+  .segmented-control { width: 100%; }
+  .segmented-control button { flex: 1; justify-content: center; }
+  .budget-reference-toolbar > .button { justify-content: center; }
+  .formula-table td:first-child, .formula-table td:nth-child(2), .formula-table td:nth-child(3) { width: auto; }
+  .formula-result { white-space: normal; }
+  .budget-plan-hero dl > div { min-width: 0; padding: 3px 13px; }
+  .committee-total-line { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .committee-total-line span:last-child { margin-left: 0; }
+  .workbook-table td:first-child { width: auto; }
+  .workbook-kpi-ledger { grid-template-columns: repeat(2, 1fr); }
+  .workbook-kpi-ledger > div:nth-child(odd) { border-right: 1px solid #d4dacd; }
+}
+@media (max-width: 520px) {
+  .source-reconciliation > summary { align-items: flex-start; }
+  .source-reconciliation > summary > span:last-child { display: none; }
+  .reconciliation-grid { grid-template-columns: 1fr; }
+  .reconciliation-grid article + article { border-left: 0; border-top: 1px solid #ddcaba; }
+  .objective-finance { gap: 5px; }
+  .objective-finance strong { font-size: 8px; }
+  .committee-card-finance { grid-template-columns: 1fr; }
+  .workbook-kpi-ledger { grid-template-columns: 1fr; }
+  .workbook-kpi-ledger > div:nth-child(odd) { border-right: 0; }
+  .workbook-kpi-ledger > div:nth-last-child(2) { border-bottom: 1px solid #d4dacd; }
+  .budget-bar-row { grid-template-columns: 52px minmax(30px, 1fr) 56px; }
+}
